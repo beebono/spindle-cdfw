@@ -1,0 +1,87 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Firmware for the T618's coprocessors, which is never shipped here. Each image
+# already sits on the console in a raw GPT partition of its own (no file
+# system): this copies them to /lib/firmware, where the drivers ask for them,
+# and only then loads those drivers, which are modules for that reason (built
+# in, they ask before anything here has run and wait a minute).
+#
+#   l_agdsp   the audio DSP
+#   pm_sys    the CM4 that runs the motion sensors and the deep-sleep handshake.
+#             Its boot stub, sprd/pm_bootcode.bin, is in the image
+#             (board/rg-rotate/pm_bootcode.py).
+
+umask 022
+FW=/lib/firmware
+# partition (without the slot suffix) : file the driver asks for
+BLOBS="l_agdsp:agdsp.bin pm_sys:sprd/pm_sys.bin"
+MODULES="sprd-audcp-boot sprd_pmsys"
+
+# /dev node of the GPT partition with this name
+part() {
+	for u in /sys/class/block/*/uevent; do
+		grep -qx "PARTNAME=$1" "$u" || continue
+		echo "/dev/$(sed -n 's/^DEVNAME=//p' "$u")"
+		return 0
+	done
+	return 1
+}
+
+# is this block of the partition all zeroes?  empty DEV BLOCKSIZE INDEX
+empty() {
+	[ "$(dd if="$1" bs="$2" skip="$3" count=1 2>/dev/null | tr -d '\0' | wc -c)" -eq 0 ]
+}
+
+# The blob's length in 4 KiB blocks, without what fills the rest of its
+# partition: AVB's metadata, or zero padding. The driver
+# gets the image alone.
+used() {
+	# a partition with an AVB footer (l_agdsp) says how long its image is;
+	# the vbmeta after the image and the footer are not part of the blob
+	sec=$(cat "/sys/class/block/${1#/dev/}/size")
+	set -- "$1" $(dd if="$1" bs=512 skip=$((sec - 1)) count=1 2>/dev/null |
+		dd bs=1 skip=448 count=20 2>/dev/null | od -An -v -tx1)
+	if [ "$2$3$4$5" = 41564266 ]; then
+		echo $(((0x${14}${15}${16}${17}${18}${19}${20}${21} + 4095) / 4096))
+		return
+	fi
+	m=$((sec / 2048))
+	while [ "$m" -gt 0 ] && empty "$1" 1048576 $((m - 1)); do m=$((m - 1)); done
+	k=$((m * 256))
+	while [ "$k" -gt $(((m - 1) * 256)) ] && [ "$k" -gt 0 ] && empty "$1" 4096 $((k - 1)); do
+		k=$((k - 1))
+	done
+	echo "$k"
+}
+
+stage() {
+	mkdir -p $FW/sprd
+	for b in $BLOBS; do
+		name=${b%%:*} file=${b##*:}
+		# slot a's copy, else slot b's: a stock package may fill only one, and
+		# an unwritten partition starts with zeroes
+		for p in "${name}_a" "${name}_b"; do
+			dev=$(part "$p") || continue
+			empty "$dev" 4096 0 && continue
+			if dd if="$dev" of="$FW/$file.tmp" bs=4096 count="$(used "$dev")" 2>/dev/null &&
+			   mv "$FW/$file.tmp" "$FW/$file"; then
+				echo "firmware: $file from $p"
+				continue 2
+			fi
+		done
+		rm -f "$FW/$file.tmp"
+		echo "firmware: no $name partition with data, $file missing"
+	done
+}
+
+case "$1" in
+start)
+	stage
+	for m in $MODULES; do
+		modprobe "$m" 2>/dev/null || echo "firmware: module $m did not load"
+	done
+	;;
+stop) ;;
+restart) "$0" start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Unisoc T618: feeds the watchdogs (the SoC's sprd_wdt and the PMIC's sc27xx_wdt). The bootloader
+# leaves them running, and one that is not fed resets the console a while into the boot.
+
+case "$1" in
+start)
+	printf 'Starting watchdog: '
+	for w in /dev/watchdog[0-9]*; do
+		[ -c "$w" ] && watchdog -t 5 -T 30 "$w"
+	done
+	echo OK
+	;;
+stop)
+	printf 'Stopping watchdog: '
+	killall watchdog 2>/dev/null
+	echo OK
+	;;
+restart) "$0" stop; "$0" start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

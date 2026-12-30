@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The system image is flashed small; the first boot grows its ext4 file system
+# to the whole partition (online, a few seconds). Only where the root is a
+# real partition, and only once.
+DONE=/var/lib/spindle-root-grown
+
+case "$1" in
+start)
+	[ -e $DONE ] && exit 0
+	dev=$(awk '$2 == "/" && $3 == "ext4" { d = $1 } END { print d }' /proc/mounts)
+	[ -b "$dev" ] || exit 0
+	command -v resize2fs >/dev/null || exit 0
+	printf 'Growing the system to its partition: '
+	if resize2fs "$dev" >/dev/null 2>&1; then
+		mkdir -p "$(dirname $DONE)" && : >$DONE
+		echo OK
+	else
+		echo FAIL
+	fi
+	;;
+stop|restart) ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

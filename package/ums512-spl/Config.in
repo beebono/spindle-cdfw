@@ -1,0 +1,9 @@
+config BR2_PACKAGE_UMS512_SPL
+	bool "ums512-spl"
+	depends on BR2_aarch64
+	help
+	  The T618's first-stage loader in its "cfw" form, which starts
+	  Linux straight from the eMMC, and the EL3 monitor that gives
+	  Linux PSCI. Installed to the images folder only.
+
+	  https://github.com/beebono/ums512_spl

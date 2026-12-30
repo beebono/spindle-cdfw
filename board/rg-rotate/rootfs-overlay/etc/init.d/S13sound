@@ -1,0 +1,97 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The sound card's routing, from its UCM profile
+# (/usr/share/alsa/ucm2/Unisoc/sprdphone-sc2730): until a playback front end
+# is routed to the codec, ALSA refuses to open the device at all. Nothing
+# else here applies UCM (no PipeWire), so this does: the boot sequence, the
+# HiFi verb, then the speakers or, with something in the jack, the
+# headphones. One alsaucm stays running and is told to switch device each
+# time the jack changes, as UCM's state lives in the process that set it.
+
+CARD=sprdphone-sc2730
+JACK="Headphone Jack"
+PIDFILE=/var/run/spindle-sound.pid
+VOLUME_CONTROL="Master Playback Volume"
+VOLUME_DEFAULT=11
+
+plugged() {
+	amixer -c "$CARD_N" cget "iface=CARD,name='$JACK'" 2>/dev/null | grep -q 'values=on'
+}
+
+# the jack's input device (it reports SW_HEADPHONE_INSERT), if there is one
+jack_event_dev() {
+	awk -v j="$JACK" '
+		/^N: / { hit = index($0, j) > 0 }
+		hit && /^H: / { for (i = 1; i <= NF; i++) if ($i ~ /^event/) { print "/dev/input/" $i; exit } }
+	' /proc/bus/input/devices
+}
+
+# alsaucm's commands on stdout: set up, then one switch per jack change
+commands() {
+	echo 'set _boot ""'
+	echo 'set _verb HiFi'
+	now=
+	ev=$(jack_event_dev)
+	while :; do
+		if plugged; then want=Headphones; else want=Speaker; fi
+		if [ "$want" != "$now" ]; then
+			[ -n "$now" ] && echo "set _disdev $now"
+			echo "set _enadev $want"
+			now=$want
+		fi
+		# no jack on this board or kernel: the speakers, and that is all
+		[ -n "$ev" ] || exec sleep 2147483647
+		# sleeps until the jack reports something (one input event)
+		dd if="$ev" bs=24 count=1 >/dev/null 2>&1 || sleep 5
+	done
+}
+
+# The software volume (asound.conf): its control appears when the default
+# device is first opened, at full. Open it with a moment of silence, once the
+# routing lets it open, and set a moderate level (0..17, 3 dB a step).
+volume() {
+	i=0
+	until head -c 9600 /dev/zero | aplay -q -D default -f S16_LE -c 1 -r 48000 - 2>/dev/null; do
+		i=$((i + 1))
+		[ $i -ge 20 ] && return
+		sleep 0.3
+	done
+	amixer -q -c "$CARD_N" cset "name=$VOLUME_CONTROL" "$VOLUME_DEFAULT" 2>/dev/null
+}
+
+start() {
+	command -v alsaucm >/dev/null || return 0
+	# the card registers once the audio DSP is up (S12firmware)
+	i=0
+	while ! grep -q sprdphone /proc/asound/cards 2>/dev/null && [ $i -lt 50 ]; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	CARD_N=$(sed -n 's/^ *\([0-9]*\) \[sprdphone.*/\1/p' /proc/asound/cards)
+	[ -n "$CARD_N" ] || { echo "sound: no card"; return 0; }
+	(commands | alsaucm -c $CARD -b - >/var/log/sound.log 2>&1) &
+	echo $! >$PIDFILE
+	volume &
+	if [ -n "$(jack_event_dev)" ]; then
+		echo "sound: $CARD, following the headphone jack"
+	else
+		echo "sound: $CARD, speakers (no headphone jack reported)"
+	fi
+}
+
+stop() {
+	[ -f $PIDFILE ] || return 0
+	# the subshell and the two ends of its pipe
+	p=$(cat $PIDFILE)
+	pkill -P "$p" 2>/dev/null
+	kill "$p" 2>/dev/null
+	killall alsaucm 2>/dev/null
+	rm -f $PIDFILE
+}
+
+case "$1" in
+start) start ;;
+stop) stop ;;
+restart) stop; start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

@@ -1,0 +1,3854 @@
+Subject: unisoc: pad, sticks, touch and the sensor drivers
+
+Unisoc T618 and T820 drivers past what mainline Linux 7.3.9 has.
+---
+ 35 files changed, 3323 insertions(+), 34 deletions(-)
+
+diff --git a/drivers/iio/accel/Kconfig b/drivers/iio/accel/Kconfig
+index 7b5c1ce66e95..b3256727e047 100644
+--- a/drivers/iio/accel/Kconfig
++++ b/drivers/iio/accel/Kconfig
+@@ -426,6 +426,10 @@ config IIO_CROS_EC_ACCEL_LEGACY
+ 	  Sensor data is retrieved through IO memory.
+ 	  Newer devices should use IIO_CROS_EC_SENSORS.
+ 
++config IIO_SPRD_SHUB_ACCEL
++	tristate "Unisoc sensor hub accelerometer driver"
++	depends on IIO_SPRD_SHUB
++
+ config IIO_ST_ACCEL_3AXIS
+ 	tristate "STMicroelectronics accelerometers 3-Axis Driver"
+ 	depends on (I2C || SPI_MASTER) && SYSFS
+diff --git a/drivers/iio/accel/Makefile b/drivers/iio/accel/Makefile
+index fa440a859283..0411277c1c45 100644
+--- a/drivers/iio/accel/Makefile
++++ b/drivers/iio/accel/Makefile
+@@ -80,6 +80,8 @@ obj-$(CONFIG_STK8BA50)		+= stk8ba50.o
+ 
+ obj-$(CONFIG_IIO_CROS_EC_ACCEL_LEGACY) += cros_ec_accel_legacy.o
+ 
++obj-$(CONFIG_IIO_SPRD_SHUB_ACCEL) += sprd_shub_accel.o
++
+ obj-$(CONFIG_IIO_SSP_SENSORS_COMMONS) += ssp_accel_sensor.o
+ 
+ obj-$(CONFIG_IIO_ST_ACCEL_3AXIS) += st_accel.o
+diff --git a/drivers/iio/accel/sprd_shub_accel.c b/drivers/iio/accel/sprd_shub_accel.c
+new file mode 100644
+index 000000000000..c2f0e7b2f4bc
+--- /dev/null
++++ b/drivers/iio/accel/sprd_shub_accel.c
+@@ -0,0 +1,182 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Unisoc sensor hub IIO accelerometer driver
++ *
++ * Copyright (C) 2025 Otto Pflüger
++ */
++
++#include <linux/mod_devicetable.h>
++#include <linux/iio/common/sprd_shub.h>
++#include <linux/iio/kfifo_buf.h>
++#include <linux/platform_device.h>
++
++static const struct iio_chan_spec_ext_info shub_accel_ext_info[] = {
++	IIO_MOUNT_MATRIX(IIO_SHARED_BY_ALL, sprd_shub_get_mount_matrix),
++	{ }
++};
++
++static const struct iio_chan_spec shub_accel_iio_channels[] = {
++	{
++		.type = IIO_ACCEL,
++		.modified = true,
++		.channel2 = IIO_MOD_X,
++		.scan_index = 0,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_CPU,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_CALIBBIAS),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = shub_accel_ext_info,
++	},
++	{
++		.type = IIO_ACCEL,
++		.modified = true,
++		.channel2 = IIO_MOD_Y,
++		.scan_index = 1,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_CPU,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_CALIBBIAS),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = shub_accel_ext_info,
++	},
++	{
++		.type = IIO_ACCEL,
++		.modified = true,
++		.channel2 = IIO_MOD_Z,
++		.scan_index = 2,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_CPU,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_CALIBBIAS),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = shub_accel_ext_info,
++	},
++	{
++		.type = IIO_TIMESTAMP,
++		.channel = -1,
++		.scan_index = 3,
++		.scan_type = {
++			.sign = 'u',
++			.realbits = 64,
++			.storagebits = 64,
++			.endianness = IIO_CPU,
++		},
++	},
++};
++
++static int shub_accel_read_raw(struct iio_dev *iio_dev,
++			       const struct iio_chan_spec *chan, int *val,
++			       int *val2, long mask)
++{
++	int ret;
++
++	switch (mask) {
++	case IIO_CHAN_INFO_CALIBBIAS:
++		ret = sprd_shub_calib_read(iio_dev, chan->scan_index, val);
++		if (ret)
++			return ret;
++
++		*val2 = 10000;
++		return IIO_VAL_FRACTIONAL;
++
++	case IIO_CHAN_INFO_SCALE:
++		*val = 1;
++		*val2 = SPRD_SHUB_FIXED_SCALE;
++		return IIO_VAL_FRACTIONAL;
++
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		return sprd_shub_read_freq(iio_dev, val, val2);
++	}
++
++	return -EINVAL;
++}
++
++static int shub_accel_write_raw(struct iio_dev *iio_dev,
++				const struct iio_chan_spec *chan, int val,
++				int val2, long mask)
++{
++	switch (mask) {
++	case IIO_CHAN_INFO_CALIBBIAS:
++		return sprd_shub_calib_write(iio_dev, chan->scan_index, val);
++
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		return sprd_shub_write_freq(iio_dev, val, val2);
++	}
++
++	return -EINVAL;
++}
++
++static const struct iio_info shub_accel_iio_info = {
++	.read_raw = shub_accel_read_raw,
++	.write_raw = shub_accel_write_raw,
++	.read_avail = sprd_shub_read_avail,
++};
++
++static int sprd_shub_accel_probe(struct platform_device *pdev)
++{
++	struct iio_dev *iio_dev;
++	struct sprd_shub_sensor_priv *priv;
++	int ret;
++
++	iio_dev = devm_iio_device_alloc(&pdev->dev, sizeof(*priv));
++	if (!iio_dev)
++		return -ENOMEM;
++
++	priv = iio_priv(iio_dev);
++	priv->sensor = *(struct sprd_shub_sensor **)pdev->dev.platform_data;
++	priv->process = sprd_shub_process_xyz;
++
++	iio_dev->name = "sprd-shub-accel";
++	iio_dev->info = &shub_accel_iio_info;
++	iio_dev->channels = shub_accel_iio_channels;
++	iio_dev->num_channels = ARRAY_SIZE(shub_accel_iio_channels);
++
++	ret = devm_iio_kfifo_buffer_setup(&pdev->dev, iio_dev, &sprd_shub_buffer_ops);
++	if (ret)
++		return ret;
++
++	ret = devm_iio_device_register(&pdev->dev, iio_dev);
++	if (ret)
++		return ret;
++
++	platform_set_drvdata(pdev, iio_dev);
++
++	return 0;
++}
++
++static void sprd_shub_accel_remove(struct platform_device *pdev)
++{
++	platform_set_drvdata(pdev, NULL);
++}
++
++static const struct platform_device_id sprd_shub_accel_ids[] = {
++	{ .name = "sprd-shub-accel" },
++	{ }
++};
++MODULE_DEVICE_TABLE(platform, sprd_shub_accel_ids);
++
++static struct platform_driver sprd_shub_accel_driver = {
++	.probe = sprd_shub_accel_probe,
++	.remove = sprd_shub_accel_remove,
++	.driver	= {
++		.name = "sprd_shub_accel",
++	},
++	.id_table = sprd_shub_accel_ids,
++};
++module_platform_driver(sprd_shub_accel_driver);
++
++MODULE_DESCRIPTION("Unisoc sensor hub accelerometer driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/iio/adc/sc27xx_adc.c b/drivers/iio/adc/sc27xx_adc.c
+index 6209499c5c37..07a4d9239289 100644
+--- a/drivers/iio/adc/sc27xx_adc.c
++++ b/drivers/iio/adc/sc27xx_adc.c
+@@ -1,13 +1,17 @@
+ // SPDX-License-Identifier: GPL-2.0
+ // Copyright (C) 2018 Spreadtrum Communications Inc.
+ 
++#include <linux/delay.h>
+ #include <linux/hwspinlock.h>
+ #include <linux/iio/iio.h>
++#include <linux/jiffies.h>
++#include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/nvmem-consumer.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/slab.h>
+@@ -15,12 +19,16 @@
+ /* PMIC global registers definition */
+ #define SC2730_MODULE_EN		0x1808
+ #define SC2731_MODULE_EN		0xc08
++#define UMP9620_MODULE_EN		0x2008
+ #define SC27XX_MODULE_ADC_EN		BIT(5)
+ #define SC2721_ARM_CLK_EN		0xc0c
+ #define SC2730_ARM_CLK_EN		0x180c
+ #define SC2731_ARM_CLK_EN		0xc10
++#define UMP9620_ARM_CLK_EN		0x200c
+ #define SC27XX_CLK_ADC_EN		BIT(5)
+ #define SC27XX_CLK_ADC_CLK_EN		BIT(6)
++#define UMP9620_SOFT_RST0		0x2014
++#define UMP9620_ADC_SOFT_RST		BIT(6)
+ 
+ /* ADC controller registers definition */
+ #define SC27XX_ADC_CTL			0x0
+@@ -62,8 +70,13 @@
+ 
+ /* Timeout (us) for ADC data conversion according to ADC datasheet */
+ #define SC27XX_ADC_RDY_TIMEOUT		1000000
++#define UMP9620_ADC_RDY_TIMEOUT		100000
+ #define SC27XX_ADC_POLL_RAW_STATUS	500
+ 
++/* Bounded cooldown (UMP9620) after failed recovery so callers/hwlock are not starved */
++#define UMP9620_ADC_BACKOFF_MIN_MS	2000
++#define UMP9620_ADC_BACKOFF_MAX_MS	10000
++
+ /* Maximum ADC channel number */
+ #define SC27XX_ADC_CHANNEL_MAX		32
+ 
+@@ -94,6 +107,14 @@ struct sc27xx_adc_data {
+ 	u32 base;
+ 	int irq;
+ 	const struct sc27xx_adc_variant_data *var_data;
++	/* UMP9620: 26 MHz SINDRV clock vote held while awake, released in suspend_noirq */
++	struct regmap *vote_regmap;
++	u32 vote_reg, vote_mask;
++	/* Protected by data->lock */
++	bool suspended;
++	bool clk_vote_failed;
++	unsigned int consecutive_timeouts;
++	unsigned long backoff_until;
+ };
+ 
+ /*
+@@ -111,6 +132,7 @@ struct sc27xx_adc_variant_data {
+ 	void (*init_scale)(struct sc27xx_adc_data *data);
+ 	int (*get_ratio)(int channel, int scale);
+ 	bool set_volref;
++	bool ump96xx;
+ };
+ 
+ struct sc27xx_adc_linear_graph {
+@@ -136,6 +158,12 @@ static struct sc27xx_adc_linear_graph small_scale_graph = {
+ 	100, 341,
+ };
+ 
++/* UMP9620: battery voltage detection (scale 1), calibrated from efuse like the others */
++static struct sc27xx_adc_linear_graph ump9620_bat_det_graph = {
++	1400, 3482,
++	200, 476,
++};
++
+ static const struct sc27xx_adc_linear_graph sc2731_big_scale_graph_calib = {
+ 	4200, 850,
+ 	3600, 728,
+@@ -217,6 +245,87 @@ static int sc27xx_adc_scale_calibration(struct sc27xx_adc_data *data,
+ 	return 0;
+ }
+ 
++/*
++ * UMP9620 keeps two efuse words per graph, the ADC value of each point in bits 15:4 (Unisoc's 5.4 driver);
++ * a graph without programmed values keeps its defaults.
++ */
++static int ump96xx_adc_graph_calibration(struct sc27xx_adc_data *data,
++					 struct sc27xx_adc_linear_graph *graph,
++					 const char *cell1, const char *cell2)
++{
++	int d1, d2, adc0, adc1;
++
++	d1 = adc_nvmem_cell_calib_data(data, cell1);
++	if (d1 < 0)
++		return d1;
++	d2 = adc_nvmem_cell_calib_data(data, cell2);
++	if (d2 < 0)
++		return d2;
++	adc0 = (d1 & 0xfff0) >> 4;
++	adc1 = (d2 & 0xfff0) >> 4;
++	if (adc0 > 0 && adc1 > 0 && adc0 != adc1) {
++		graph->adc0 = adc0;
++		graph->adc1 = adc1;
++	}
++	return 0;
++}
++
++static int ump96xx_adc_scale_calibration(struct sc27xx_adc_data *data)
++{
++	int ret;
++
++	ret = ump96xx_adc_graph_calibration(data, &big_scale_graph, "big_scale_calib1", "big_scale_calib2");
++	if (ret)
++		return ret;
++	ret = ump96xx_adc_graph_calibration(data, &ump9620_bat_det_graph, "vbat_det_cal1", "vbat_det_cal2");
++	if (ret)
++		return ret;
++	return ump96xx_adc_graph_calibration(data, &small_scale_graph, "small_scale_calib1", "small_scale_calib2");
++}
++
++static int ump9620_adc_get_ratio(int channel, int scale)
++{
++	switch (channel) {
++	case 11:
++		return SC27XX_VOLT_RATIO(1, 1);
++	case 14:
++		return scale ? SC27XX_VOLT_RATIO(1, 1) : SC27XX_VOLT_RATIO(68, 900);
++	case 15:
++		return scale ? SC27XX_VOLT_RATIO(1, 1) : SC27XX_VOLT_RATIO(1, 3);
++	case 21:
++	case 22:
++	case 23:
++		return scale ? SC27XX_VOLT_RATIO(1, 1) : SC27XX_VOLT_RATIO(3, 8);
++	default:
++		switch (scale) {
++		case 1:
++			return SC27XX_VOLT_RATIO(1000, 1955);
++		case 2:
++			return SC27XX_VOLT_RATIO(1000, 2600);
++		case 3:
++			return SC27XX_VOLT_RATIO(1000, 4060);
++		default:
++			return SC27XX_VOLT_RATIO(1, 1);
++		}
++	}
++}
++
++static void ump9620_adc_scale_init(struct sc27xx_adc_data *data)
++{
++	int i;
++
++	for (i = 0; i < SC27XX_ADC_CHANNEL_MAX; i++) {
++		if (i == 10 || i == 19 || i == 30 || i == 31)
++			data->channel_scale[i] = 3;
++		else if (i == 7 || i == 9)
++			data->channel_scale[i] = 2;
++		else if (i == 0 || i == 13)
++			data->channel_scale[i] = 1;
++		else
++			data->channel_scale[i] = 0;
++	}
++}
++
+ static int sc2720_adc_get_ratio(int channel, int scale)
+ {
+ 	switch (channel) {
+@@ -481,37 +590,92 @@ static void sc2731_adc_scale_init(struct sc27xx_adc_data *data)
+ 	}
+ }
+ 
+-static int sc27xx_adc_read(struct sc27xx_adc_data *data, int channel,
+-			   int scale, int *val)
++static int sc27xx_adc_vote_clk(struct sc27xx_adc_data *data, bool enable)
+ {
+-	int ret, ret_volref;
+-	u32 tmp, value, status;
++	if (!data->vote_regmap)
++		return 0;
+ 
+-	ret = hwspin_lock_timeout_raw(data->hwlock, SC27XX_ADC_HWLOCK_TIMEOUT);
++	return enable ?
++		regmap_set_bits(data->vote_regmap, data->vote_reg, data->vote_mask) :
++		regmap_clear_bits(data->vote_regmap, data->vote_reg, data->vote_mask);
++}
++
++static int sc27xx_adc_recover_ump9620(struct sc27xx_adc_data *data,
++				      int channel, int scale, u32 status)
++{
++	u32 ctl = 0, mod_en = 0, clk_en = 0, rst0 = 0, vote = 0;
++	unsigned int rd_err = 0;
++	int ret, deassert_ret;
++
++	if (regmap_read(data->regmap, data->base + SC27XX_ADC_CTL, &ctl))
++		rd_err |= BIT(0);
++	if (regmap_read(data->regmap, data->var_data->module_en, &mod_en))
++		rd_err |= BIT(1);
++	if (regmap_read(data->regmap, data->var_data->clk_en, &clk_en))
++		rd_err |= BIT(2);
++	if (regmap_read(data->regmap, UMP9620_SOFT_RST0, &rst0))
++		rd_err |= BIT(3);
++	if (data->vote_regmap &&
++	    regmap_read(data->vote_regmap, data->vote_reg, &vote))
++		rd_err |= BIT(4);
++
++	dev_err_ratelimited(data->dev,
++			    "read adc timeout ch=%d scale=%d raw=0x%x ctl=0x%x mod=0x%x clk=0x%x rst=0x%x vote=0x%x rd_err=0x%x, resetting\n",
++			    channel, scale, status, ctl, mod_en, clk_en, rst0, vote, rd_err);
++
++	ret = regmap_clear_bits(data->regmap, data->base + SC27XX_ADC_CTL,
++				SC27XX_ADC_CHN_RUN | SC27XX_ADC_EN);
++	if (ret)
++		return ret;
++
++	ret = regmap_set_bits(data->regmap, UMP9620_SOFT_RST0,
++			      UMP9620_ADC_SOFT_RST);
+ 	if (ret) {
+-		dev_err(data->dev, "timeout to get the hwspinlock\n");
++		/* Best-effort deassert in case the write reached PMIC before an error */
++		regmap_clear_bits(data->regmap, UMP9620_SOFT_RST0,
++				  UMP9620_ADC_SOFT_RST);
+ 		return ret;
+ 	}
+ 
+-	/*
+-	 * According to the sc2721 chip data sheet, the reference voltage of
+-	 * specific channel 30 and channel 31 in ADC module needs to be set from
+-	 * the default 2.8v to 3.5v.
+-	 */
+-	if ((data->var_data->set_volref) && (channel == 30 || channel == 31)) {
+-		ret = regulator_set_voltage(data->volref,
+-					SC27XX_ADC_REFVOL_VDD35,
+-					SC27XX_ADC_REFVOL_VDD35);
+-		if (ret) {
+-			dev_err(data->dev, "failed to set the volref 3.5v\n");
+-			goto unlock_adc;
+-		}
+-	}
++	usleep_range(50, 100);
++
++	deassert_ret = regmap_clear_bits(data->regmap, UMP9620_SOFT_RST0,
++					 UMP9620_ADC_SOFT_RST);
++	if (deassert_ret)
++		return deassert_ret;
++
++	ret = regmap_set_bits(data->regmap, data->var_data->module_en,
++			      SC27XX_MODULE_ADC_EN);
++	if (ret)
++		return ret;
++
++	ret = regmap_set_bits(data->regmap, data->var_data->clk_en,
++			      SC27XX_CLK_ADC_EN | SC27XX_CLK_ADC_CLK_EN);
++	if (ret)
++		return ret;
++
++	ret = sc27xx_adc_vote_clk(data, true);
++	if (ret)
++		return ret;
++
++	usleep_range(100, 200);
++
++	return regmap_set_bits(data->regmap, data->base + SC27XX_ADC_INT_CLR,
++			       SC27XX_ADC_IRQ_CLR);
++}
++
++static int sc27xx_adc_read_once(struct sc27xx_adc_data *data, int channel,
++				int scale, u32 *value_out, u32 *status_out)
++{
++	int ret;
++	u32 tmp, value = 0, status = 0;
++	unsigned int timeout_us = data->var_data->ump96xx ?
++		UMP9620_ADC_RDY_TIMEOUT : SC27XX_ADC_RDY_TIMEOUT;
+ 
+ 	ret = regmap_set_bits(data->regmap, data->base + SC27XX_ADC_CTL,
+ 			      SC27XX_ADC_EN);
+ 	if (ret)
+-		goto regulator_restore;
++		goto out;
+ 
+ 	ret = regmap_set_bits(data->regmap, data->base + SC27XX_ADC_INT_CLR,
+ 			      SC27XX_ADC_IRQ_CLR);
+@@ -546,22 +710,109 @@ static int sc27xx_adc_read(struct sc27xx_adc_data *data, int channel,
+ 				       data->base + SC27XX_ADC_INT_RAW,
+ 				       status, (status & SC27XX_ADC_IRQ_RAW),
+ 				       SC27XX_ADC_POLL_RAW_STATUS,
+-				       SC27XX_ADC_RDY_TIMEOUT);
+-	if (ret) {
+-		dev_err(data->dev, "read adc timeout, status = 0x%x\n", status);
++				       timeout_us);
++	if (ret)
+ 		goto disable_adc;
+-	}
+ 
+ 	ret = regmap_read(data->regmap, data->base + SC27XX_ADC_DATA, &value);
+ 	if (ret)
+ 		goto disable_adc;
+ 
+-	value &= SC27XX_ADC_DATA_MASK;
++	*value_out = value & SC27XX_ADC_DATA_MASK;
+ 
+ disable_adc:
+ 	regmap_clear_bits(data->regmap, data->base + SC27XX_ADC_CTL,
+-			  SC27XX_ADC_EN);
+-regulator_restore:
++			  SC27XX_ADC_CHN_RUN | SC27XX_ADC_EN);
++	regmap_set_bits(data->regmap, data->base + SC27XX_ADC_INT_CLR,
++			SC27XX_ADC_IRQ_CLR);
++out:
++	*status_out = status;
++	return ret;
++}
++
++static void sc27xx_adc_arm_backoff_ump9620(struct sc27xx_adc_data *data,
++					   int channel, u32 status, int err)
++{
++	unsigned int shift = min(data->consecutive_timeouts, 3U);
++	unsigned int delay_ms = min_t(unsigned int,
++				      UMP9620_ADC_BACKOFF_MIN_MS << shift,
++				      UMP9620_ADC_BACKOFF_MAX_MS);
++
++	if (data->consecutive_timeouts < UINT_MAX)
++		data->consecutive_timeouts++;
++	data->backoff_until = jiffies + msecs_to_jiffies(delay_ms);
++	dev_err_ratelimited(data->dev,
++			    "read adc failed ch=%d err=%d status=0x%x (failures=%u, backoff=%ums)\n",
++			    channel, err, status, data->consecutive_timeouts, delay_ms);
++}
++
++static int sc27xx_adc_read(struct sc27xx_adc_data *data, int channel,
++			   int scale, int *val)
++{
++	int ret, ret_volref;
++	u32 value = 0, status = 0;
++	bool recovery_failed = false;
++
++	if (data->suspended)
++		return -EBUSY;
++
++	if (data->var_data->ump96xx && data->consecutive_timeouts &&
++	    time_before(jiffies, data->backoff_until))
++		return -ETIMEDOUT;
++
++	if (data->clk_vote_failed) {
++		ret = sc27xx_adc_vote_clk(data, true);
++		if (ret) {
++			if (data->var_data->ump96xx)
++				sc27xx_adc_arm_backoff_ump9620(data, channel, 0, ret);
++			return ret;
++		}
++		data->clk_vote_failed = false;
++		usleep_range(100, 200);
++	}
++
++	ret = hwspin_lock_timeout_raw(data->hwlock, SC27XX_ADC_HWLOCK_TIMEOUT);
++	if (ret) {
++		dev_err_ratelimited(data->dev, "timeout to get the hwspinlock\n");
++		return ret;
++	}
++
++	/*
++	 * According to the sc2721 chip data sheet, the reference voltage of
++	 * specific channel 30 and channel 31 in ADC module needs to be set from
++	 * the default 2.8v to 3.5v.
++	 */
++	if ((data->var_data->set_volref) && (channel == 30 || channel == 31)) {
++		ret = regulator_set_voltage(data->volref,
++					SC27XX_ADC_REFVOL_VDD35,
++					SC27XX_ADC_REFVOL_VDD35);
++		if (ret) {
++			dev_err(data->dev, "failed to set the volref 3.5v\n");
++			goto unlock_adc;
++		}
++	}
++
++	ret = sc27xx_adc_read_once(data, channel, scale, &value, &status);
++	if (ret == -ETIMEDOUT && data->var_data->ump96xx) {
++		int rec_ret = sc27xx_adc_recover_ump9620(data, channel, scale, status);
++
++		if (rec_ret) {
++			recovery_failed = true;
++			ret = rec_ret;
++			dev_err_ratelimited(data->dev,
++					    "adc ch=%d soft-reset recovery failed (%d)\n",
++					    channel, rec_ret);
++		} else {
++			ret = sc27xx_adc_read_once(data, channel, scale, &value, &status);
++			if (!ret)
++				dev_warn_ratelimited(data->dev,
++						     "adc ch=%d recovered after soft reset\n",
++						     channel);
++		}
++	} else if (ret == -ETIMEDOUT) {
++		dev_err_ratelimited(data->dev, "read adc timeout, status = 0x%x\n", status);
++	}
++
+ 	if ((data->var_data->set_volref) && (channel == 30 || channel == 31)) {
+ 		ret_volref = regulator_set_voltage(data->volref,
+ 					    SC27XX_ADC_REFVOL_VDD28,
+@@ -569,14 +820,20 @@ static int sc27xx_adc_read(struct sc27xx_adc_data *data, int channel,
+ 		if (ret_volref) {
+ 			dev_err(data->dev, "failed to set the volref 2.8v,ret_volref = 0x%x\n",
+ 					 ret_volref);
+-			ret = ret || ret_volref;
++			if (!ret)
++				ret = ret_volref;
+ 		}
+ 	}
+ unlock_adc:
+ 	hwspin_unlock_raw(data->hwlock);
+ 
+-	if (!ret)
++	if (!ret) {
++		data->consecutive_timeouts = 0;
++		data->backoff_until = 0;
+ 		*val = value;
++	} else if (data->var_data->ump96xx && (ret == -ETIMEDOUT || recovery_failed)) {
++		sc27xx_adc_arm_backoff_ump9620(data, channel, status, ret);
++	}
+ 
+ 	return ret;
+ }
+@@ -613,12 +870,43 @@ static int sc27xx_adc_to_volt(struct sc27xx_adc_linear_graph *graph,
+ 	return tmp < 0 ? 0 : tmp;
+ }
+ 
++/* UMP9620: the small-scale graph is scaled up for scales 2 and 3; scale 1 is the battery voltage detection */
++static int ump96xx_adc_convert_volt(struct sc27xx_adc_data *data, int channel,
++				   int scale, int raw_adc)
++{
++	struct u32_fract fract;
++	int volt;
++
++	if (channel == 11) {
++		volt = sc27xx_adc_to_volt(&big_scale_graph, raw_adc);
++	} else if (scale == 1) {
++		volt = sc27xx_adc_to_volt(&ump9620_bat_det_graph, raw_adc);
++		if (channel == 0)
++			return volt;
++	} else {
++		volt = adc_to_volt(&small_scale_graph, raw_adc);
++		if (scale == 2)
++			volt = volt * 2600 / 1000;
++		else if (scale == 3)
++			volt = volt * 4060 / 1000;
++		if (volt < 0)
++			volt = 0;
++	}
++
++	sc27xx_adc_volt_ratio(data, channel, scale, &fract);
++
++	return DIV_ROUND_CLOSEST(volt * fract.denominator, fract.numerator);
++}
++
+ static int sc27xx_adc_convert_volt(struct sc27xx_adc_data *data, int channel,
+ 				   int scale, int raw_adc)
+ {
+ 	struct u32_fract fract;
+ 	u32 volt;
+ 
++	if (data->var_data->ump96xx)
++		return ump96xx_adc_convert_volt(data, channel, scale, raw_adc);
++
+ 	/*
+ 	 * Convert ADC values to voltage values according to the linear graph,
+ 	 * and channel 5 and channel 1 has been calibrated, so we can just
+@@ -777,6 +1065,16 @@ static int sc27xx_adc_enable(struct sc27xx_adc_data *data)
+ 		goto disable_adc;
+ 
+ 	/* ADC channel scales' calibration from nvmem device */
++	if (data->var_data->ump96xx) {
++		ret = ump96xx_adc_scale_calibration(data);
++		if (ret)
++			goto disable_clk;
++		ret = sc27xx_adc_vote_clk(data, true);
++		if (ret)
++			goto disable_clk;
++		return 0;
++	}
++
+ 	ret = sc27xx_adc_scale_calibration(data, true);
+ 	if (ret)
+ 		goto disable_clk;
+@@ -801,6 +1099,8 @@ static void sc27xx_adc_disable(void *_data)
+ {
+ 	struct sc27xx_adc_data *data = _data;
+ 
++	sc27xx_adc_vote_clk(data, false);
++
+ 	/* Disable ADC work clock and controller clock */
+ 	regmap_clear_bits(data->regmap, data->var_data->clk_en,
+ 			  SC27XX_CLK_ADC_EN | SC27XX_CLK_ADC_CLK_EN);
+@@ -857,6 +1157,19 @@ static const struct sc27xx_adc_variant_data sc2720_data = {
+ 	.set_volref = false,
+ };
+ 
++static const struct sc27xx_adc_variant_data ump9620_data = {
++	.module_en = UMP9620_MODULE_EN,
++	.clk_en = UMP9620_ARM_CLK_EN,
++	.scale_shift = SC27XX_ADC_SCALE_SHIFT,
++	.scale_mask = SC27XX_ADC_SCALE_MASK,
++	.bscale_cal = &big_scale_graph_calib,
++	.sscale_cal = &small_scale_graph_calib,
++	.init_scale = ump9620_adc_scale_init,
++	.get_ratio = ump9620_adc_get_ratio,
++	.set_volref = false,
++	.ump96xx = true,
++};
++
+ static int sc27xx_adc_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -907,6 +1220,21 @@ static int sc27xx_adc_probe(struct platform_device *pdev)
+ 	sc27xx_data->var_data = pdata;
+ 	sc27xx_data->var_data->init_scale(sc27xx_data);
+ 
++	if (pdata->ump96xx) {
++		u32 args[2];
++		struct regmap *vote = syscon_regmap_lookup_by_phandle_args(np, "sprd_adc_pm_reg", 2, args);
++
++		if (IS_ERR(vote))
++			return dev_err_probe(dev, PTR_ERR(vote),
++					     "failed to get ADC 26 MHz vote regmap\n");
++
++		sc27xx_data->vote_regmap = vote;
++		sc27xx_data->vote_reg = args[0];
++		sc27xx_data->vote_mask = args[1];
++	}
++
++	mutex_init(&sc27xx_data->lock);
++
+ 	ret = sc27xx_adc_enable(sc27xx_data);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to enable ADC module\n");
+@@ -921,7 +1249,7 @@ static int sc27xx_adc_probe(struct platform_device *pdev)
+ 	indio_dev->channels = sc27xx_channels;
+ 	indio_dev->num_channels = ARRAY_SIZE(sc27xx_channels);
+ 
+-	mutex_init(&sc27xx_data->lock);
++	platform_set_drvdata(pdev, sc27xx_data);
+ 
+ 	ret = devm_iio_device_register(dev, indio_dev);
+ 	if (ret)
+@@ -930,11 +1258,61 @@ static int sc27xx_adc_probe(struct platform_device *pdev)
+ 	return ret;
+ }
+ 
++static int sc27xx_adc_suspend_noirq(struct device *dev)
++{
++	struct sc27xx_adc_data *data = dev_get_drvdata(dev);
++	int ret;
++
++	if (!data->vote_regmap)
++		return 0;
++
++	mutex_lock(&data->lock);
++	ret = sc27xx_adc_vote_clk(data, false);
++	if (ret) {
++		dev_err(dev, "failed to clear ADC 26 MHz vote on suspend (%d)\n", ret);
++		mutex_unlock(&data->lock);
++		return ret;
++	}
++	data->suspended = true;
++	mutex_unlock(&data->lock);
++
++	return 0;
++}
++
++static int sc27xx_adc_resume_noirq(struct device *dev)
++{
++	struct sc27xx_adc_data *data = dev_get_drvdata(dev);
++	int ret;
++
++	if (!data->vote_regmap)
++		return 0;
++
++	mutex_lock(&data->lock);
++	data->suspended = false;
++	data->consecutive_timeouts = 0;
++	data->backoff_until = 0;
++	ret = sc27xx_adc_vote_clk(data, true);
++	if (ret) {
++		data->clk_vote_failed = true;
++		dev_err(dev, "failed to restore ADC 26 MHz vote on resume (%d)\n", ret);
++	} else {
++		data->clk_vote_failed = false;
++	}
++	mutex_unlock(&data->lock);
++
++	return ret;
++}
++
++static DEFINE_NOIRQ_DEV_PM_OPS(sc27xx_adc_pm_ops,
++			       sc27xx_adc_suspend_noirq,
++			       sc27xx_adc_resume_noirq);
++
+ static const struct of_device_id sc27xx_adc_of_match[] = {
+ 	{ .compatible = "sprd,sc2731-adc", .data = &sc2731_data},
+ 	{ .compatible = "sprd,sc2730-adc", .data = &sc2730_data},
+ 	{ .compatible = "sprd,sc2721-adc", .data = &sc2721_data},
+ 	{ .compatible = "sprd,sc2720-adc", .data = &sc2720_data},
++	{ .compatible = "sprd,ump9620-adc", .data = &ump9620_data},
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, sc27xx_adc_of_match);
+@@ -944,6 +1322,7 @@ static struct platform_driver sc27xx_adc_driver = {
+ 	.driver = {
+ 		.name = "sc27xx-adc",
+ 		.of_match_table = sc27xx_adc_of_match,
++		.pm = pm_sleep_ptr(&sc27xx_adc_pm_ops),
+ 	},
+ };
+ 
+diff --git a/drivers/iio/common/Kconfig b/drivers/iio/common/Kconfig
+index 1ccb5ccf3706..856ae28cd1b7 100644
+--- a/drivers/iio/common/Kconfig
++++ b/drivers/iio/common/Kconfig
+@@ -8,5 +8,6 @@ source "drivers/iio/common/hid-sensors/Kconfig"
+ source "drivers/iio/common/inv_sensors/Kconfig"
+ source "drivers/iio/common/ms_sensors/Kconfig"
+ source "drivers/iio/common/scmi_sensors/Kconfig"
++source "drivers/iio/common/sprd_shub/Kconfig"
+ source "drivers/iio/common/ssp_sensors/Kconfig"
+ source "drivers/iio/common/st_sensors/Kconfig"
+diff --git a/drivers/iio/common/Makefile b/drivers/iio/common/Makefile
+index d3e952239a62..06a14948678a 100644
+--- a/drivers/iio/common/Makefile
++++ b/drivers/iio/common/Makefile
+@@ -13,5 +13,6 @@ obj-y += hid-sensors/
+ obj-y += inv_sensors/
+ obj-y += ms_sensors/
+ obj-y += scmi_sensors/
++obj-y += sprd_shub/
+ obj-y += ssp_sensors/
+ obj-y += st_sensors/
+diff --git a/drivers/iio/common/sprd_shub/Kconfig b/drivers/iio/common/sprd_shub/Kconfig
+new file mode 100644
+index 000000000000..c3935d7f6868
+--- /dev/null
++++ b/drivers/iio/common/sprd_shub/Kconfig
+@@ -0,0 +1,11 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++config IIO_SPRD_SHUB
++	tristate "Unisoc sensor hub support"
++	depends on ARCH_SPRD || COMPILE_TEST
++	depends on RPMSG
++	select IIO_BUFFER
++	select IIO_KFIFO_BUFFER
++	help
++	  This module exposes the sensor hub on the PMSYS coprocessor found
++	  in Unisoc SoCs as an IIO device.
+diff --git a/drivers/iio/common/sprd_shub/Makefile b/drivers/iio/common/sprd_shub/Makefile
+new file mode 100644
+index 000000000000..70492e7d3f3c
+--- /dev/null
++++ b/drivers/iio/common/sprd_shub/Makefile
+@@ -0,0 +1 @@
++obj-$(CONFIG_IIO_SPRD_SHUB) += sprd_shub.o
+diff --git a/drivers/iio/common/sprd_shub/sprd_shub.c b/drivers/iio/common/sprd_shub/sprd_shub.c
+new file mode 100644
+index 000000000000..1c6ec7025cce
+--- /dev/null
++++ b/drivers/iio/common/sprd_shub/sprd_shub.c
+@@ -0,0 +1,678 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Unisoc sensor hub IIO driver
++ *
++ * Copyright (C) 2025 Otto Pflüger
++ */
++
++#include <linux/iio/buffer.h>
++#include <linux/iio/common/sprd_shub.h>
++#include <linux/platform_device.h>
++#include <linux/rpmsg.h>
++#include <linux/unaligned.h>
++
++#define SHUB_MSG_MAGIC_CHAR		'~'
++#define SHUB_MSG_MAGIC_COUNT		4
++
++enum {
++	SHUB_ACCELEROMETER_SENSOR = 1,
++	SHUB_GEOMAGNETIC_SENSOR = 2,
++	SHUB_ORIENTATION_SENSOR = 3,
++	SHUB_GYROSCOPE_SENSOR = 4,
++	SHUB_LIGHT_SENSOR = 5,
++	SHUB_PROXIMITY_SENSOR = 8,
++};
++
++struct shub_msg_hdr {
++	u8 magic[SHUB_MSG_MAGIC_COUNT];
++	u8 sensor;
++	u8 type;
++	__be16 length;
++	__be16 checksum;
++} __packed;
++
++struct shub_batch_cmd {
++	__le32 sample_interval_us;
++	__le32 batch_interval_us;
++	__le32 reserved;
++} __packed;
++
++struct shub_data_evt {
++	u8 handle;
++	u8 reserved;
++	u8 data[24];
++	__le64 timestamp;
++} __packed;
++
++struct shub_sensor_info {
++	char model[20];
++	char manufacturer[20];
++	__le32 version;
++	__le32 handle;
++	__le32 maxrange;
++	__le32 resolution;
++	__le32 power;
++	__le32 mindelay_us;
++	__le32 fifo_reserved_event_count;
++	__le32 fifo_max_event_count;
++	__le32 maxdelay_us;
++} __packed;
++
++struct shub_timesync_cmd {
++	__le64 boottime;
++	__le64 systimer_cnt;
++	__le64 sysfrt_cnt;
++	__le32 systimer_mult;
++	__le32 systimer_shift;
++	__le32 sysfrt_mult;
++	__le32 sysfrt_shift;
++} __packed;
++
++enum {
++	SHUB_CMD_ENABLE = 0x00,
++	SHUB_CMD_DISABLE = 0x01,
++	SHUB_CMD_SET_BATCH = 0x02,
++	SHUB_EVT_DATA = 0x04,
++	SHUB_CMD_GET_SENSOR_INFO = 0x09,
++	SHUB_CMD_SET_CALIB_DATA = 0xc2,
++	SHUB_CMD_START_CALIBRATION = 0xc3,
++	SHUB_CMD_SET_TIMESYNC = 0xc4,
++	SHUB_CMD_GET_CALIB_DATA = 0xc6,
++	SHUB_CMD_GET_FWVERSION = 0xcd,
++};
++
++enum shub_msg_rx_state {
++	SHUB_MSG_RX_SYNC,
++	SHUB_MSG_RX_HEADER,
++	SHUB_MSG_RX_DATA,
++};
++
++struct sprd_shub {
++	struct device *dev;
++	struct rpmsg_endpoint *ept;
++
++	enum shub_msg_rx_state rx_state;
++	size_t rx_pos;
++	struct shub_msg_hdr rx_hdr;
++	u8 rx_data[256];
++
++	struct delayed_work init_work;
++	spinlock_t lock;
++	struct idr sensors;
++};
++
++struct sprd_shub_sensor {
++	struct sprd_shub *shub;
++	struct platform_device *pdev;
++	struct work_struct reg_work;
++	u8 id;
++};
++
++static u16 shub_msg_checksum(const void *data, size_t len)
++{
++	const __be16 *buf = data;
++	u32 sum = 0;
++
++	while (len >= 2) {
++		sum += be16_to_cpu(*buf++);
++		len -= 2;
++	}
++
++	if (len == 1)
++		sum += be16_to_cpu(*buf) & 0xff00;
++
++	sum = (sum & 0xffff) + (sum >> 16);
++	sum = (sum & 0xffff) + (sum >> 16);
++
++	return ~sum;
++}
++
++static const char *shub_sensor_type_names[] = {
++	[SHUB_ACCELEROMETER_SENSOR] = "sprd-shub-accel",
++	[SHUB_GEOMAGNETIC_SENSOR] = "sprd-shub-magn",
++	[SHUB_ORIENTATION_SENSOR] = "sprd-shub-compass",
++	[SHUB_GYROSCOPE_SENSOR] = "sprd-shub-gyro",
++	[SHUB_LIGHT_SENSOR] = "sprd-shub-light",
++	[SHUB_PROXIMITY_SENSOR] = "sprd-shub-proximity",
++};
++
++static void shub_sensor_register(struct work_struct *work)
++{
++	struct sprd_shub_sensor *sensor =
++		container_of(work, struct sprd_shub_sensor, reg_work);
++	struct sprd_shub *shub = sensor->shub;
++	struct platform_device *pdev;
++	const char *name = NULL;
++
++	if (sensor->id < ARRAY_SIZE(shub_sensor_type_names))
++		name = shub_sensor_type_names[sensor->id];
++
++	if (!name) {
++		dev_warn(shub->dev, "unknown sensor ID %d\n", sensor->id);
++		return;
++	}
++
++	pdev = platform_device_register_data(shub->dev, name, sensor->id,
++					     &sensor, sizeof(sensor));
++	if (IS_ERR(pdev))
++		dev_err(shub->dev, "failed to register %s: %pe\n", name, pdev);
++
++	spin_lock_irq(&shub->lock);
++	sensor->pdev = pdev;
++	spin_unlock_irq(&shub->lock);
++}
++
++static void shub_add_sensor(struct sprd_shub *shub, u8 sensor_id)
++{
++	struct sprd_shub_sensor *sensor;
++	unsigned long flags;
++	int ret;
++
++	sensor = kzalloc(sizeof(*sensor), GFP_ATOMIC);
++	if (!sensor)
++		return;
++
++	sensor->shub = shub;
++	sensor->id = sensor_id;
++	INIT_WORK(&sensor->reg_work, shub_sensor_register);
++
++	spin_lock_irqsave(&shub->lock, flags);
++	ret = idr_alloc(&shub->sensors, sensor, sensor_id, sensor_id + 1, GFP_ATOMIC);
++	if (ret == sensor_id) {
++		schedule_work(&sensor->reg_work);
++	} else {
++		dev_err(shub->dev, "sensor %d already allocated\n", sensor_id);
++		kfree(sensor);
++	}
++	spin_unlock_irqrestore(&shub->lock, flags);
++}
++
++static void shub_handle_sensor_info(struct sprd_shub *shub)
++{
++	struct shub_sensor_info *info = (void *)shub->rx_data;
++	u8 sensor_id = le32_to_cpu(info->handle);
++
++	shub_add_sensor(shub, sensor_id);
++}
++
++static void shub_handle_data(struct sprd_shub *shub)
++{
++	struct shub_data_evt *evt = (void *)shub->rx_data;
++	struct sprd_shub_sensor_priv *priv;
++	struct sprd_shub_sensor *sensor;
++	struct iio_dev *iio_dev;
++	unsigned long flags;
++
++	spin_lock_irqsave(&shub->lock, flags);
++
++	sensor = idr_find(&shub->sensors, evt->handle - 100);
++	if (!sensor || !sensor->pdev)
++		goto out;
++
++	iio_dev = platform_get_drvdata(sensor->pdev);
++	if (!iio_dev)
++		goto out;
++
++	priv = iio_priv(iio_dev);
++	priv->process(iio_dev, evt->data, le64_to_cpu(evt->timestamp));
++
++out:
++	spin_unlock_irqrestore(&shub->lock, flags);
++}
++
++static void shub_handle_msg(struct sprd_shub *shub)
++{
++	dev_dbg(shub->dev, "event: 0x%02x 0x%02x, data size 0x%04x\n",
++		shub->rx_hdr.sensor, shub->rx_hdr.type,
++		be16_to_cpu(shub->rx_hdr.length));
++
++	switch (shub->rx_hdr.type) {
++	case SHUB_EVT_DATA:
++		shub_handle_data(shub);
++		break;
++
++	case SHUB_CMD_GET_SENSOR_INFO:
++		shub_handle_sensor_info(shub);
++		break;
++
++	case SHUB_CMD_GET_FWVERSION:
++		/* Give the hub some time to initialize */
++		schedule_delayed_work(&shub->init_work, 2 * HZ);
++		break;
++	}
++}
++
++static size_t shub_rx_buf(u8 **buf, int *cnt, void *to, size_t *pos,
++			  size_t expected, size_t avail)
++{
++	size_t len = min_t(size_t, *cnt, expected - *pos);
++
++	if (*pos + len <= avail)
++		memcpy(to + *pos, *buf, len);
++	else if (*pos < avail)
++		memcpy(to + *pos, *buf, avail - *pos);
++
++	*pos += len;
++	*buf += len;
++	*cnt -= len;
++
++	return expected - *pos;
++}
++
++static int shub_rpmsg_callback(struct rpmsg_device *rpdev, void *data,
++			       int cnt, void *userdata, u32 addr)
++{
++	struct sprd_shub *shub = userdata;
++	u8 *buf = data;
++
++	while (cnt > 0) {
++		switch (shub->rx_state) {
++		case SHUB_MSG_RX_SYNC:
++			while (cnt && shub->rx_pos < SHUB_MSG_MAGIC_COUNT) {
++				if (*buf == SHUB_MSG_MAGIC_CHAR)
++					shub->rx_pos++;
++				else
++					shub->rx_pos = 0;
++				buf++;
++				cnt--;
++			}
++
++			if (cnt == 0)
++				break;
++
++			shub->rx_state = SHUB_MSG_RX_HEADER;
++			fallthrough;
++
++		case SHUB_MSG_RX_HEADER:
++			if (shub_rx_buf(&buf, &cnt, &shub->rx_hdr, &shub->rx_pos,
++					sizeof(struct shub_msg_hdr),
++					sizeof(struct shub_msg_hdr)))
++				return 0;
++
++			shub->rx_pos = 0;
++			shub->rx_state = SHUB_MSG_RX_DATA;
++			break;
++
++		case SHUB_MSG_RX_DATA:
++			if (shub_rx_buf(&buf, &cnt, shub->rx_data, &shub->rx_pos,
++					be16_to_cpu(shub->rx_hdr.length),
++					sizeof(shub->rx_data)))
++				return 0;
++
++			shub_handle_msg(shub);
++
++			shub->rx_pos = 0;
++			shub->rx_state = SHUB_MSG_RX_SYNC;
++			break;
++		}
++	}
++
++	return 0;
++}
++
++static int shub_send_msg(struct sprd_shub *shub, u8 sensor, u8 type,
++			 void *data, size_t data_size)
++{
++	static u8 dummy_data = { 0xff };
++	struct shub_msg_hdr hdr;
++	__be16 checksum;
++	int ret;
++
++	if (data_size > U16_MAX)
++		return -EINVAL;
++
++	if (data_size == 0) {
++		data = &dummy_data;
++		data_size = 1;
++	}
++
++	dev_dbg(shub->dev, "send command: 0x%02x 0x%02x, data size 0x%04zx\n",
++		sensor, type, data_size);
++
++	memset(hdr.magic, SHUB_MSG_MAGIC_CHAR, SHUB_MSG_MAGIC_COUNT);
++	hdr.sensor = sensor;
++	hdr.type = type;
++	hdr.length = cpu_to_be16(data_size);
++	hdr.checksum = cpu_to_be16(shub_msg_checksum(&hdr, sizeof(hdr) - 2));
++
++	ret = rpmsg_send(shub->ept, &hdr, sizeof(hdr));
++	if (ret) {
++		dev_err(shub->dev, "failed to send command header: %d\n", ret);
++		return ret;
++	}
++
++	ret = rpmsg_send(shub->ept, data, data_size);
++	if (ret) {
++		dev_err(shub->dev, "failed to send data: %d\n", ret);
++		return ret;
++	}
++
++	checksum = cpu_to_be16(shub_msg_checksum(data, data_size));
++
++	ret = rpmsg_send(shub->ept, &checksum, sizeof(checksum));
++	if (ret) {
++		dev_err(shub->dev, "failed to send data: %d\n", ret);
++		return ret;
++	}
++
++	return 0;
++}
++
++static const int sprd_shub_frequencies[][2] = {
++	{   3, 125000 },
++	{   6, 250000 },
++	{  12, 500000 },
++	{  25, 0 },
++	{  50, 0 },
++	{ 100, 0 },
++	{ 200, 0 },
++	{ 500, 0 },
++};
++
++static const int sprd_shub_intervals[] = {
++	320000,
++	160000,
++	80000,
++	40000,
++	20000,
++	10000,
++	5000,
++	2000,
++};
++
++static int shub_sensor_postenable(struct iio_dev *iio_dev)
++{
++	struct sprd_shub_sensor_priv *priv = iio_priv(iio_dev);
++	struct sprd_shub_sensor *sensor = priv->sensor;
++	struct sprd_shub *shub = sensor->shub;
++	struct shub_batch_cmd batch_cmd = {
++		.sample_interval_us = sprd_shub_intervals[priv->freq_idx],
++		.batch_interval_us = 0,
++	};
++	int ret;
++
++	spin_lock_irq(&shub->lock);
++	priv->scan_mask = *iio_dev->active_scan_mask;
++	spin_unlock_irq(&shub->lock);
++
++	ret = shub_send_msg(shub, 100 + sensor->id, SHUB_CMD_SET_BATCH,
++			    &batch_cmd, sizeof(batch_cmd));
++	if (ret)
++		return ret;
++
++	return shub_send_msg(shub, 100 + sensor->id, SHUB_CMD_ENABLE, NULL, 0);
++}
++
++static int shub_sensor_postdisable(struct iio_dev *iio_dev)
++{
++	struct sprd_shub_sensor_priv *priv = iio_priv(iio_dev);
++	struct sprd_shub_sensor *sensor = priv->sensor;
++	struct sprd_shub *shub = sensor->shub;
++
++	return shub_send_msg(shub, 100 + sensor->id, SHUB_CMD_DISABLE, NULL, 0);
++}
++
++const struct iio_buffer_setup_ops sprd_shub_buffer_ops = {
++	.postenable = &shub_sensor_postenable,
++	.postdisable = &shub_sensor_postdisable
++};
++EXPORT_SYMBOL_GPL(sprd_shub_buffer_ops);
++
++static const struct iio_mount_matrix shub_default_mount_matrix = {
++	.rotation = {
++		"-1", "0", "0",
++		"0", "-1", "0",
++		"0", "0", "1",
++	},
++};
++
++const struct iio_mount_matrix *
++sprd_shub_get_mount_matrix(const struct iio_dev *iio_dev,
++			   const struct iio_chan_spec *chan)
++{
++	return &shub_default_mount_matrix;
++}
++EXPORT_SYMBOL_GPL(sprd_shub_get_mount_matrix);
++
++int sprd_shub_calib_read(struct iio_dev *iio_dev, int idx, int *val)
++{
++	struct sprd_shub_sensor_priv *priv = iio_priv(iio_dev);
++
++	if (idx >= ARRAY_SIZE(priv->calib_data))
++		return -EINVAL;
++
++	*val = priv->calib_data[idx];
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(sprd_shub_calib_read);
++
++int sprd_shub_calib_write(struct iio_dev *iio_dev, int idx, int val)
++{
++	struct sprd_shub_sensor_priv *priv = iio_priv(iio_dev);
++	struct sprd_shub_sensor *sensor = priv->sensor;
++	struct sprd_shub *shub = sensor->shub;
++
++	if (idx >= ARRAY_SIZE(priv->calib_data))
++		return -EINVAL;
++
++	priv->calib_data[idx] = val;
++
++	return shub_send_msg(shub, 100 + sensor->id, SHUB_CMD_SET_CALIB_DATA,
++			     priv->calib_data, sizeof(priv->calib_data));
++}
++EXPORT_SYMBOL_GPL(sprd_shub_calib_write);
++
++int sprd_shub_read_freq(struct iio_dev *iio_dev, int *val, int *val2)
++{
++	struct sprd_shub_sensor_priv *priv = iio_priv(iio_dev);
++
++	*val = sprd_shub_frequencies[priv->freq_idx][0];
++	*val2 = sprd_shub_frequencies[priv->freq_idx][1];
++
++	return IIO_VAL_INT_PLUS_MICRO;
++}
++EXPORT_SYMBOL_GPL(sprd_shub_read_freq);
++
++int sprd_shub_write_freq(struct iio_dev *iio_dev, int val, int val2)
++{
++	struct sprd_shub_sensor_priv *priv = iio_priv(iio_dev);
++	struct sprd_shub_sensor *sensor = priv->sensor;
++	struct sprd_shub *shub = sensor->shub;
++	struct shub_batch_cmd batch_cmd = {
++		.batch_interval_us = 0,
++	};
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(sprd_shub_frequencies); i++) {
++		if (sprd_shub_frequencies[i][0] == val &&
++		    sprd_shub_frequencies[i][1] == val2) {
++			priv->freq_idx = i;
++			batch_cmd.sample_interval_us = sprd_shub_intervals[i];
++			break;
++		}
++	}
++
++	if (i == ARRAY_SIZE(sprd_shub_frequencies))
++		return -EINVAL;
++
++	return shub_send_msg(shub, 100 + sensor->id, SHUB_CMD_SET_BATCH,
++			     &batch_cmd, sizeof(batch_cmd));
++}
++EXPORT_SYMBOL_GPL(sprd_shub_write_freq);
++
++int sprd_shub_read_avail(struct iio_dev *iio_dev,
++			 struct iio_chan_spec const *chan,
++			 const int **vals, int *type,
++			 int *length, long mask)
++{
++	switch (mask) {
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		*length = ARRAY_SIZE(sprd_shub_frequencies) * 2;
++		*vals = &sprd_shub_frequencies[0][0];
++		*type = IIO_VAL_INT_PLUS_MICRO;
++		return IIO_AVAIL_LIST;
++	}
++
++	return -EINVAL;
++}
++EXPORT_SYMBOL_GPL(sprd_shub_read_avail);
++
++static s32 shub_float_to_int(u32 float32)
++{
++	int fraction, shift,
++	    scale = SPRD_SHUB_FIXED_SCALE,
++	    mantissa = float32 & GENMASK(22, 0),
++	    sign = (float32 & BIT(31)) ? -1 : 1,
++	    exp = (float32 & ~BIT(31)) >> 23;
++
++	/* special case 0 */
++	if (!exp && !mantissa)
++		return 0;
++
++	exp -= 127;
++	if (exp < 0) {
++		exp = -exp;
++		/* return values ranging from 1 to scale-1 */
++		return sign * ((((BIT(23) + mantissa) * scale) >> 23) >> exp);
++	}
++
++	/* return values starting at 1*scale */
++	shift = 23 - exp;
++	float32 = BIT(exp) + (mantissa >> shift);
++	fraction = mantissa & GENMASK(shift - 1, 0);
++
++	return sign * (float32 * scale + ((fraction * scale) >> shift));
++}
++
++void sprd_shub_process_xyz(struct iio_dev *iio_dev, void *data, u64 timestamp)
++{
++	struct sprd_shub_sensor_priv *priv = iio_priv(iio_dev);
++	s32 buf[6] __aligned(8);
++	s32 *p = buf;
++	__le32 *flt = data;
++	unsigned int i;
++
++	memset(buf, 0, sizeof(buf));
++
++	for_each_set_bit(i, &priv->scan_mask, iio_get_masklength(iio_dev)) {
++		if (i < 3)
++			*p++ = shub_float_to_int(get_unaligned_le32(&flt[i]));
++	}
++
++	iio_push_to_buffers_with_timestamp(iio_dev, buf, timestamp);
++}
++EXPORT_SYMBOL_GPL(sprd_shub_process_xyz);
++
++void sprd_shub_process_single(struct iio_dev *iio_dev, void *data, u64 timestamp)
++{
++	struct sprd_shub_sensor_priv *priv = iio_priv(iio_dev);
++	s32 buf[4] __aligned(8);
++
++	memset(buf, 0, sizeof(buf));
++
++	if (test_bit(0, &priv->scan_mask))
++		buf[0] = shub_float_to_int(get_unaligned_le32(data));
++
++	iio_push_to_buffers_with_timestamp(iio_dev, buf, timestamp);
++}
++EXPORT_SYMBOL_GPL(sprd_shub_process_single);
++
++static void shub_initialize(struct work_struct *work)
++{
++	struct sprd_shub *shub = container_of(to_delayed_work(work),
++					      struct sprd_shub, init_work);
++
++	/*
++	 * This command makes the sensor hub send an info event for
++	 * each sensor, which we handle by registering the sensor.
++	 */
++	shub_send_msg(shub, 0xff, SHUB_CMD_GET_SENSOR_INFO, NULL, 0);
++}
++
++static int shub_rpmsg_probe(struct rpmsg_device *rpdev)
++{
++	struct rpmsg_channel_info chinfo = {
++		.src = RPMSG_ADDR_ANY,
++		.dst = RPMSG_ADDR_ANY,
++	};
++	struct shub_timesync_cmd timesync = {
++		.systimer_mult = cpu_to_le32(4096000000),
++		.systimer_shift = cpu_to_le32(12),
++		.sysfrt_mult = cpu_to_le32(4000000000),
++		.sysfrt_shift = cpu_to_le32(17),
++	};
++	struct sprd_shub *shub;
++	int ret;
++
++	shub = devm_kzalloc(&rpdev->dev, sizeof(*shub), GFP_KERNEL);
++	if (!shub)
++		return -ENOMEM;
++
++	shub->dev = &rpdev->dev;
++	dev_set_drvdata(&rpdev->dev, shub);
++
++	spin_lock_init(&shub->lock);
++	idr_init(&shub->sensors);
++	INIT_DELAYED_WORK(&shub->init_work, shub_initialize);
++
++	strscpy(chinfo.name, "shub_main", sizeof(chinfo.name));
++	shub->ept = rpmsg_create_ept(rpdev, shub_rpmsg_callback, shub, chinfo);
++	if (!shub->ept)
++		return -ENOMEM;
++
++	ret = shub_send_msg(shub, 0xff, SHUB_CMD_SET_TIMESYNC,
++			    &timesync, sizeof(timesync));
++	if (ret)
++		return ret;
++
++	ret = shub_send_msg(shub, 0xff, SHUB_CMD_GET_FWVERSION, NULL, 0);
++	if (ret)
++		return ret;
++
++	/*
++	 * Register virtual sensors.
++	 * FIXME: These sensors may depend on multiple physical sensors.
++	 * If these are not present on some devices, the corresponding
++	 * virtual sensors should not be registered.
++	 */
++	shub_add_sensor(shub, SHUB_ORIENTATION_SENSOR);
++
++	return 0;
++}
++
++static void shub_rpmsg_remove(struct rpmsg_device *rpdev)
++{
++	struct sprd_shub *shub = dev_get_drvdata(&rpdev->dev);
++	struct sprd_shub_sensor *sensor;
++	int sensor_id;
++
++	rpmsg_destroy_ept(shub->ept);
++
++	idr_for_each_entry(&shub->sensors, sensor, sensor_id) {
++		cancel_work_sync(&sensor->reg_work);
++		platform_device_unregister(sensor->pdev);
++		kfree(sensor);
++	}
++	idr_destroy(&shub->sensors);
++}
++
++static const struct of_device_id shub_of_match[] = {
++	{ .compatible = "sprd,shub" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, shub_of_match);
++
++static struct rpmsg_driver shub_rpmsg_driver = {
++	.probe = shub_rpmsg_probe,
++	.remove = shub_rpmsg_remove,
++	.drv = {
++		.name = "sprd-shub",
++		.of_match_table = shub_of_match,
++	},
++};
++
++module_rpmsg_driver(shub_rpmsg_driver);
++
++MODULE_DESCRIPTION("Unisoc sensor hub IIO driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/iio/common/sprd_shub/sprd_shub_msg.h b/drivers/iio/common/sprd_shub/sprd_shub_msg.h
+new file mode 100644
+index 000000000000..db68e39cdda8
+--- /dev/null
++++ b/drivers/iio/common/sprd_shub/sprd_shub_msg.h
+@@ -0,0 +1,6 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Unisoc sensor hub driver
++ *
++ * Copyright (C) 2025 Otto Pflüger
++ */
+diff --git a/drivers/iio/gyro/Kconfig b/drivers/iio/gyro/Kconfig
+index 3e193ee0fb61..ed0a93116cdd 100644
+--- a/drivers/iio/gyro/Kconfig
++++ b/drivers/iio/gyro/Kconfig
+@@ -135,6 +135,10 @@ config MPU3050_I2C
+ 	  This driver can be built as a module. The module will be called
+ 	  inv-mpu3050-i2c.
+ 
++config IIO_SPRD_SHUB_GYRO
++	tristate "Unisoc sensor hub gyroscope driver"
++	depends on IIO_SPRD_SHUB
++
+ config IIO_ST_GYRO_3AXIS
+ 	tristate "STMicroelectronics gyroscopes 3-Axis Driver"
+ 	depends on (I2C || SPI_MASTER) && SYSFS
+diff --git a/drivers/iio/gyro/Makefile b/drivers/iio/gyro/Makefile
+index 0319b397dc3f..3d46a0edfcf4 100644
+--- a/drivers/iio/gyro/Makefile
++++ b/drivers/iio/gyro/Makefile
+@@ -28,6 +28,8 @@ itg3200-y               := itg3200_core.o
+ itg3200-$(CONFIG_IIO_BUFFER) += itg3200_buffer.o
+ obj-$(CONFIG_ITG3200)   += itg3200.o
+ 
++obj-$(CONFIG_IIO_SPRD_SHUB_GYRO) += sprd_shub_gyro.o
++
+ obj-$(CONFIG_IIO_SSP_SENSORS_COMMONS) += ssp_gyro_sensor.o
+ 
+ obj-$(CONFIG_IIO_ST_GYRO_3AXIS) += st_gyro.o
+diff --git a/drivers/iio/gyro/sprd_shub_gyro.c b/drivers/iio/gyro/sprd_shub_gyro.c
+new file mode 100644
+index 000000000000..3a92b3dccacd
+--- /dev/null
++++ b/drivers/iio/gyro/sprd_shub_gyro.c
+@@ -0,0 +1,182 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Unisoc sensor hub IIO gyroscope driver
++ *
++ * Copyright (C) 2025 Otto Pflüger
++ */
++
++#include <linux/mod_devicetable.h>
++#include <linux/iio/common/sprd_shub.h>
++#include <linux/iio/kfifo_buf.h>
++#include <linux/platform_device.h>
++
++static const struct iio_chan_spec_ext_info shub_gyro_ext_info[] = {
++	IIO_MOUNT_MATRIX(IIO_SHARED_BY_ALL, sprd_shub_get_mount_matrix),
++	{ }
++};
++
++static const struct iio_chan_spec shub_gyro_iio_channels[] = {
++	{
++		.type = IIO_ANGL_VEL,
++		.modified = true,
++		.channel2 = IIO_MOD_X,
++		.scan_index = 0,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_CPU,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_CALIBBIAS),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = shub_gyro_ext_info,
++	},
++	{
++		.type = IIO_ANGL_VEL,
++		.modified = true,
++		.channel2 = IIO_MOD_Y,
++		.scan_index = 1,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_CPU,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_CALIBBIAS),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = shub_gyro_ext_info,
++	},
++	{
++		.type = IIO_ANGL_VEL,
++		.modified = true,
++		.channel2 = IIO_MOD_Z,
++		.scan_index = 2,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_CPU,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_CALIBBIAS),
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = shub_gyro_ext_info,
++	},
++	{
++		.type = IIO_TIMESTAMP,
++		.channel = -1,
++		.scan_index = 3,
++		.scan_type = {
++			.sign = 'u',
++			.realbits = 64,
++			.storagebits = 64,
++			.endianness = IIO_CPU,
++		},
++	},
++};
++
++static int shub_gyro_read_raw(struct iio_dev *iio_dev,
++			      const struct iio_chan_spec *chan, int *val,
++			      int *val2, long mask)
++{
++	int ret;
++
++	switch (mask) {
++	case IIO_CHAN_INFO_CALIBBIAS:
++		ret = sprd_shub_calib_read(iio_dev, chan->scan_index, val);
++		if (ret)
++			return ret;
++
++		*val2 = 10000;
++		return IIO_VAL_FRACTIONAL;
++
++	case IIO_CHAN_INFO_SCALE:
++		*val = 1;
++		*val2 = SPRD_SHUB_FIXED_SCALE;
++		return IIO_VAL_FRACTIONAL;
++
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		return sprd_shub_read_freq(iio_dev, val, val2);
++	}
++
++	return -EINVAL;
++}
++
++static int shub_gyro_write_raw(struct iio_dev *iio_dev,
++			       const struct iio_chan_spec *chan, int val,
++			       int val2, long mask)
++{
++	switch (mask) {
++	case IIO_CHAN_INFO_CALIBBIAS:
++		return sprd_shub_calib_write(iio_dev, chan->scan_index, val);
++
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		return sprd_shub_write_freq(iio_dev, val, val2);
++	}
++
++	return -EINVAL;
++}
++
++static const struct iio_info shub_gyro_iio_info = {
++	.read_raw = shub_gyro_read_raw,
++	.write_raw = shub_gyro_write_raw,
++	.read_avail = sprd_shub_read_avail,
++};
++
++static int sprd_shub_gyro_probe(struct platform_device *pdev)
++{
++	struct iio_dev *iio_dev;
++	struct sprd_shub_sensor_priv *priv;
++	int ret;
++
++	iio_dev = devm_iio_device_alloc(&pdev->dev, sizeof(*priv));
++	if (!iio_dev)
++		return -ENOMEM;
++
++	priv = iio_priv(iio_dev);
++	priv->sensor = *(struct sprd_shub_sensor **)pdev->dev.platform_data;
++	priv->process = sprd_shub_process_xyz;
++
++	iio_dev->name = "sprd-shub-gyro";
++	iio_dev->info = &shub_gyro_iio_info;
++	iio_dev->channels = shub_gyro_iio_channels;
++	iio_dev->num_channels = ARRAY_SIZE(shub_gyro_iio_channels);
++
++	ret = devm_iio_kfifo_buffer_setup(&pdev->dev, iio_dev, &sprd_shub_buffer_ops);
++	if (ret)
++		return ret;
++
++	ret = devm_iio_device_register(&pdev->dev, iio_dev);
++	if (ret)
++		return ret;
++
++	platform_set_drvdata(pdev, iio_dev);
++
++	return 0;
++}
++
++static void sprd_shub_gyro_remove(struct platform_device *pdev)
++{
++	platform_set_drvdata(pdev, NULL);
++}
++
++static const struct platform_device_id sprd_shub_gyro_ids[] = {
++	{ .name = "sprd-shub-gyro" },
++	{ }
++};
++MODULE_DEVICE_TABLE(platform, sprd_shub_gyro_ids);
++
++static struct platform_driver sprd_shub_gyro_driver = {
++	.probe = sprd_shub_gyro_probe,
++	.remove = sprd_shub_gyro_remove,
++	.driver	= {
++		.name = "sprd_shub_gyro",
++	},
++	.id_table = sprd_shub_gyro_ids,
++};
++module_platform_driver(sprd_shub_gyro_driver);
++
++MODULE_DESCRIPTION("Unisoc sensor hub gyroscope driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/iio/light/Kconfig b/drivers/iio/light/Kconfig
+index f23bbce12c72..c034daa76721 100644
+--- a/drivers/iio/light/Kconfig
++++ b/drivers/iio/light/Kconfig
+@@ -247,6 +247,10 @@ config IIO_CROS_EC_LIGHT_PROX
+ 	  To compile this driver as a module, choose M here:
+ 	  the module will be called cros_ec_light_prox.
+ 
++config IIO_SPRD_SHUB_LIGHT
++	tristate "Unisoc sensor hub ambient light sensor driver"
++	depends on IIO_SPRD_SHUB
++
+ config GP2AP002
+ 	tristate "Sharp GP2AP002 Proximity/ALS sensor"
+ 	depends on I2C
+diff --git a/drivers/iio/light/Makefile b/drivers/iio/light/Makefile
+index 64e354c49ed8..b15aae0b8edc 100644
+--- a/drivers/iio/light/Makefile
++++ b/drivers/iio/light/Makefile
+@@ -51,6 +51,7 @@ obj-$(CONFIG_ROHM_BU27034)	+= rohm-bu27034.o
+ obj-$(CONFIG_RPR0521)		+= rpr0521.o
+ obj-$(CONFIG_SI1133)		+= si1133.o
+ obj-$(CONFIG_SI1145)		+= si1145.o
++obj-$(CONFIG_IIO_SPRD_SHUB_LIGHT) += sprd_shub_light.o
+ obj-$(CONFIG_STK3310)          += stk3310.o
+ obj-$(CONFIG_ST_UVIS25)		+= st_uvis25_core.o
+ obj-$(CONFIG_ST_UVIS25_I2C)	+= st_uvis25_i2c.o
+diff --git a/drivers/iio/light/sprd_shub_light.c b/drivers/iio/light/sprd_shub_light.c
+new file mode 100644
+index 000000000000..8d9193cf9ab9
+--- /dev/null
++++ b/drivers/iio/light/sprd_shub_light.c
+@@ -0,0 +1,142 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Unisoc sensor hub IIO ambient light sensor driver
++ *
++ * Copyright (C) 2025 Otto Pflüger
++ */
++
++#include <linux/mod_devicetable.h>
++#include <linux/iio/common/sprd_shub.h>
++#include <linux/iio/kfifo_buf.h>
++#include <linux/platform_device.h>
++
++static const struct iio_chan_spec shub_light_iio_channels[] = {
++	{
++		.type = IIO_LIGHT,
++		.scan_index = 0,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_CPU,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_SCALE) |
++				      BIT(IIO_CHAN_INFO_CALIBSCALE) |
++				      BIT(IIO_CHAN_INFO_SAMP_FREQ),
++	},
++	{
++		.type = IIO_TIMESTAMP,
++		.channel = -1,
++		.scan_index = 1,
++		.scan_type = {
++			.sign = 'u',
++			.realbits = 64,
++			.storagebits = 64,
++			.endianness = IIO_CPU,
++		},
++	},
++};
++
++static int shub_light_read_raw(struct iio_dev *iio_dev,
++			       const struct iio_chan_spec *chan, int *val,
++			       int *val2, long mask)
++{
++	int ret;
++
++	switch (mask) {
++	case IIO_CHAN_INFO_CALIBSCALE:
++		ret = sprd_shub_calib_read(iio_dev, 0, val);
++		if (ret)
++			return ret;
++
++		*val2 = 10000;
++		return IIO_VAL_FRACTIONAL;
++
++	case IIO_CHAN_INFO_SCALE:
++		*val = 1;
++		*val2 = SPRD_SHUB_FIXED_SCALE;
++		return IIO_VAL_FRACTIONAL;
++
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		return sprd_shub_read_freq(iio_dev, val, val2);
++	}
++
++	return -EINVAL;
++}
++
++static int shub_light_write_raw(struct iio_dev *iio_dev,
++				const struct iio_chan_spec *chan, int val,
++				int val2, long mask)
++{
++	switch (mask) {
++	case IIO_CHAN_INFO_CALIBSCALE:
++		return sprd_shub_calib_write(iio_dev, 0, val);
++
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		return sprd_shub_write_freq(iio_dev, val, val2);
++	}
++
++	return -EINVAL;
++}
++
++static const struct iio_info shub_light_iio_info = {
++	.read_raw = shub_light_read_raw,
++	.write_raw = shub_light_write_raw,
++	.read_avail = sprd_shub_read_avail,
++};
++
++static int sprd_shub_light_probe(struct platform_device *pdev)
++{
++	struct iio_dev *iio_dev;
++	struct sprd_shub_sensor_priv *priv;
++	int ret;
++
++	iio_dev = devm_iio_device_alloc(&pdev->dev, sizeof(*priv));
++	if (!iio_dev)
++		return -ENOMEM;
++
++	priv = iio_priv(iio_dev);
++	priv->sensor = *(struct sprd_shub_sensor **)pdev->dev.platform_data;
++	priv->process = sprd_shub_process_single;
++
++	iio_dev->name = "sprd-shub-light";
++	iio_dev->info = &shub_light_iio_info;
++	iio_dev->channels = shub_light_iio_channels;
++	iio_dev->num_channels = ARRAY_SIZE(shub_light_iio_channels);
++
++	ret = devm_iio_kfifo_buffer_setup(&pdev->dev, iio_dev, &sprd_shub_buffer_ops);
++	if (ret)
++		return ret;
++
++	ret = devm_iio_device_register(&pdev->dev, iio_dev);
++	if (ret)
++		return ret;
++
++	platform_set_drvdata(pdev, iio_dev);
++
++	return 0;
++}
++
++static void sprd_shub_light_remove(struct platform_device *pdev)
++{
++	platform_set_drvdata(pdev, NULL);
++}
++
++static const struct platform_device_id sprd_shub_light_ids[] = {
++	{ .name = "sprd-shub-light" },
++	{ }
++};
++MODULE_DEVICE_TABLE(platform, sprd_shub_light_ids);
++
++static struct platform_driver sprd_shub_light_driver = {
++	.probe = sprd_shub_light_probe,
++	.remove = sprd_shub_light_remove,
++	.driver	= {
++		.name = "sprd_shub_light",
++	},
++	.id_table = sprd_shub_light_ids,
++};
++module_platform_driver(sprd_shub_light_driver);
++
++MODULE_DESCRIPTION("Unisoc sensor hub ambient light sensor driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/iio/magnetometer/Kconfig b/drivers/iio/magnetometer/Kconfig
+index d359003b248e..294bf38dc39e 100644
+--- a/drivers/iio/magnetometer/Kconfig
++++ b/drivers/iio/magnetometer/Kconfig
+@@ -162,6 +162,14 @@ config MMC5983
+ 	  To compile this driver as a module, choose M here: the module
+ 	  will be called mmc5983
+ 
++config IIO_SPRD_SHUB_COMPASS
++	tristate "Unisoc sensor hub compass driver"
++	depends on IIO_SPRD_SHUB
++
++config IIO_SPRD_SHUB_MAGN
++	tristate "Unisoc sensor hub magnetometer driver"
++	depends on IIO_SPRD_SHUB
++
+ config IIO_ST_MAGN_3AXIS
+ 	tristate "STMicroelectronics magnetometers 3-Axis Driver"
+ 	depends on (I2C || SPI_MASTER) && SYSFS
+diff --git a/drivers/iio/magnetometer/Makefile b/drivers/iio/magnetometer/Makefile
+index 8f2205975c1b..7bcca3c4aef2 100644
+--- a/drivers/iio/magnetometer/Makefile
++++ b/drivers/iio/magnetometer/Makefile
+@@ -18,6 +18,9 @@ obj-$(CONFIG_MMC35240)	+= mmc35240.o
+ obj-$(CONFIG_MMC5633)	+= mmc5633.o
+ obj-$(CONFIG_MMC5983)	+= mmc5983.o
+ 
++obj-$(CONFIG_IIO_SPRD_SHUB_COMPASS) += sprd_shub_compass.o
++obj-$(CONFIG_IIO_SPRD_SHUB_MAGN) += sprd_shub_magn.o
++
+ obj-$(CONFIG_IIO_ST_MAGN_3AXIS) += st_magn.o
+ st_magn-y := st_magn_core.o
+ st_magn-$(CONFIG_IIO_BUFFER) += st_magn_buffer.o
+diff --git a/drivers/iio/magnetometer/sprd_shub_compass.c b/drivers/iio/magnetometer/sprd_shub_compass.c
+new file mode 100644
+index 000000000000..2c36901842f4
+--- /dev/null
++++ b/drivers/iio/magnetometer/sprd_shub_compass.c
+@@ -0,0 +1,158 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Unisoc sensor hub IIO compass driver
++ *
++ * Copyright (C) 2025 Otto Pflüger
++ */
++
++#include <linux/mod_devicetable.h>
++#include <linux/iio/common/sprd_shub.h>
++#include <linux/iio/kfifo_buf.h>
++#include <linux/platform_device.h>
++
++static const struct iio_chan_spec shub_compass_iio_channels[] = {
++	{
++		.type = IIO_ROT,
++		.modified = true,
++		.channel2 = IIO_MOD_NORTH_MAGN_TILT_COMP,
++		.scan_index = 0,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_CPU,
++		},
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++	},
++	{
++		.type = IIO_ROT,
++		.modified = true,
++		.channel2 = IIO_MOD_PITCH,
++		.scan_index = 1,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_CPU,
++		},
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++	},
++	{
++		.type = IIO_ROT,
++		.modified = true,
++		.channel2 = IIO_MOD_ROLL,
++		.scan_index = 2,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_CPU,
++		},
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++	},
++	{
++		.type = IIO_TIMESTAMP,
++		.channel = -1,
++		.scan_index = 3,
++		.scan_type = {
++			.sign = 'u',
++			.realbits = 64,
++			.storagebits = 64,
++			.endianness = IIO_CPU,
++		},
++	},
++};
++
++static int shub_compass_read_raw(struct iio_dev *iio_dev,
++			      const struct iio_chan_spec *chan, int *val,
++			      int *val2, long mask)
++{
++	switch (mask) {
++	case IIO_CHAN_INFO_SCALE:
++		*val = 1;
++		*val2 = SPRD_SHUB_FIXED_SCALE;
++		return IIO_VAL_FRACTIONAL;
++
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		return sprd_shub_read_freq(iio_dev, val, val2);
++	}
++
++	return -EINVAL;
++}
++
++static int shub_compass_write_raw(struct iio_dev *iio_dev,
++			       const struct iio_chan_spec *chan, int val,
++			       int val2, long mask)
++{
++	switch (mask) {
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		return sprd_shub_write_freq(iio_dev, val, val2);
++	}
++
++	return -EINVAL;
++}
++
++static const struct iio_info shub_compass_iio_info = {
++	.read_raw = shub_compass_read_raw,
++	.write_raw = shub_compass_write_raw,
++	.read_avail = sprd_shub_read_avail,
++};
++
++static int sprd_shub_compass_probe(struct platform_device *pdev)
++{
++	struct iio_dev *iio_dev;
++	struct sprd_shub_sensor_priv *priv;
++	int ret;
++
++	iio_dev = devm_iio_device_alloc(&pdev->dev, sizeof(*priv));
++	if (!iio_dev)
++		return -ENOMEM;
++
++	priv = iio_priv(iio_dev);
++	priv->sensor = *(struct sprd_shub_sensor **)pdev->dev.platform_data;
++	priv->process = sprd_shub_process_xyz;
++
++	iio_dev->name = "sprd-shub-compass";
++	iio_dev->info = &shub_compass_iio_info;
++	iio_dev->channels = shub_compass_iio_channels;
++	iio_dev->num_channels = ARRAY_SIZE(shub_compass_iio_channels);
++
++	ret = devm_iio_kfifo_buffer_setup(&pdev->dev, iio_dev, &sprd_shub_buffer_ops);
++	if (ret)
++		return ret;
++
++	ret = devm_iio_device_register(&pdev->dev, iio_dev);
++	if (ret)
++		return ret;
++
++	platform_set_drvdata(pdev, iio_dev);
++
++	return 0;
++}
++
++static void sprd_shub_compass_remove(struct platform_device *pdev)
++{
++	platform_set_drvdata(pdev, NULL);
++}
++
++static const struct platform_device_id sprd_shub_compass_ids[] = {
++	{ .name = "sprd-shub-compass" },
++	{ }
++};
++MODULE_DEVICE_TABLE(platform, sprd_shub_compass_ids);
++
++static struct platform_driver sprd_shub_compass_driver = {
++	.probe = sprd_shub_compass_probe,
++	.remove = sprd_shub_compass_remove,
++	.driver	= {
++		.name = "sprd_shub_compass",
++	},
++	.id_table = sprd_shub_compass_ids,
++};
++module_platform_driver(sprd_shub_compass_driver);
++
++MODULE_DESCRIPTION("Unisoc sensor hub compass driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/iio/magnetometer/sprd_shub_magn.c b/drivers/iio/magnetometer/sprd_shub_magn.c
+new file mode 100644
+index 000000000000..813dd9b69ac2
+--- /dev/null
++++ b/drivers/iio/magnetometer/sprd_shub_magn.c
+@@ -0,0 +1,166 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Unisoc sensor hub IIO magnetometer driver
++ *
++ * Copyright (C) 2025 Otto Pflüger
++ */
++
++#include <linux/mod_devicetable.h>
++#include <linux/iio/common/sprd_shub.h>
++#include <linux/iio/kfifo_buf.h>
++#include <linux/platform_device.h>
++
++static const struct iio_chan_spec_ext_info shub_magn_ext_info[] = {
++	IIO_MOUNT_MATRIX(IIO_SHARED_BY_ALL, sprd_shub_get_mount_matrix),
++	{ }
++};
++
++static const struct iio_chan_spec shub_magn_iio_channels[] = {
++	{
++		.type = IIO_MAGN,
++		.modified = true,
++		.channel2 = IIO_MOD_X,
++		.scan_index = 0,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_CPU,
++		},
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = shub_magn_ext_info,
++	},
++	{
++		.type = IIO_MAGN,
++		.modified = true,
++		.channel2 = IIO_MOD_Y,
++		.scan_index = 1,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_CPU,
++		},
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = shub_magn_ext_info,
++	},
++	{
++		.type = IIO_MAGN,
++		.modified = true,
++		.channel2 = IIO_MOD_Z,
++		.scan_index = 2,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_CPU,
++		},
++		.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE) |
++					    BIT(IIO_CHAN_INFO_SAMP_FREQ),
++		.ext_info = shub_magn_ext_info,
++	},
++	{
++		.type = IIO_TIMESTAMP,
++		.channel = -1,
++		.scan_index = 3,
++		.scan_type = {
++			.sign = 'u',
++			.realbits = 64,
++			.storagebits = 64,
++			.endianness = IIO_CPU,
++		},
++	},
++};
++
++static int shub_magn_read_raw(struct iio_dev *iio_dev,
++			      const struct iio_chan_spec *chan, int *val,
++			      int *val2, long mask)
++{
++	switch (mask) {
++	case IIO_CHAN_INFO_SCALE:
++		*val = 1;
++		*val2 = SPRD_SHUB_FIXED_SCALE;
++		return IIO_VAL_FRACTIONAL;
++
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		return sprd_shub_read_freq(iio_dev, val, val2);
++	}
++
++	return -EINVAL;
++}
++
++static int shub_magn_write_raw(struct iio_dev *iio_dev,
++			       const struct iio_chan_spec *chan, int val,
++			       int val2, long mask)
++{
++	switch (mask) {
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		return sprd_shub_write_freq(iio_dev, val, val2);
++	}
++
++	return -EINVAL;
++}
++
++static const struct iio_info shub_magn_iio_info = {
++	.read_raw = shub_magn_read_raw,
++	.write_raw = shub_magn_write_raw,
++	.read_avail = sprd_shub_read_avail,
++};
++
++static int sprd_shub_magn_probe(struct platform_device *pdev)
++{
++	struct iio_dev *iio_dev;
++	struct sprd_shub_sensor_priv *priv;
++	int ret;
++
++	iio_dev = devm_iio_device_alloc(&pdev->dev, sizeof(*priv));
++	if (!iio_dev)
++		return -ENOMEM;
++
++	priv = iio_priv(iio_dev);
++	priv->sensor = *(struct sprd_shub_sensor **)pdev->dev.platform_data;
++	priv->process = sprd_shub_process_xyz;
++
++	iio_dev->name = "sprd-shub-magn";
++	iio_dev->info = &shub_magn_iio_info;
++	iio_dev->channels = shub_magn_iio_channels;
++	iio_dev->num_channels = ARRAY_SIZE(shub_magn_iio_channels);
++
++	ret = devm_iio_kfifo_buffer_setup(&pdev->dev, iio_dev, &sprd_shub_buffer_ops);
++	if (ret)
++		return ret;
++
++	ret = devm_iio_device_register(&pdev->dev, iio_dev);
++	if (ret)
++		return ret;
++
++	platform_set_drvdata(pdev, iio_dev);
++
++	return 0;
++}
++
++static void sprd_shub_magn_remove(struct platform_device *pdev)
++{
++	platform_set_drvdata(pdev, NULL);
++}
++
++static const struct platform_device_id sprd_shub_magn_ids[] = {
++	{ .name = "sprd-shub-magn" },
++	{ }
++};
++MODULE_DEVICE_TABLE(platform, sprd_shub_magn_ids);
++
++static struct platform_driver sprd_shub_magn_driver = {
++	.probe = sprd_shub_magn_probe,
++	.remove = sprd_shub_magn_remove,
++	.driver	= {
++		.name = "sprd_shub_magn",
++	},
++	.id_table = sprd_shub_magn_ids,
++};
++module_platform_driver(sprd_shub_magn_driver);
++
++MODULE_DESCRIPTION("Unisoc sensor hub magnetometer driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/iio/proximity/Kconfig b/drivers/iio/proximity/Kconfig
+index bb77fad2a1b3..c6340d30824c 100644
+--- a/drivers/iio/proximity/Kconfig
++++ b/drivers/iio/proximity/Kconfig
+@@ -55,6 +55,10 @@ config HX9023S
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called hx9023s.
+ 
++config IIO_SPRD_SHUB_PROXIMITY
++	tristate "Unisoc sensor hub proximity sensor driver"
++	depends on IIO_SPRD_SHUB
++
+ config IRSD200
+ 	tristate "Murata IRS-D200 PIR sensor"
+ 	select IIO_BUFFER
+diff --git a/drivers/iio/proximity/Makefile b/drivers/iio/proximity/Makefile
+index 4352833dd8a4..d720878f7908 100644
+--- a/drivers/iio/proximity/Makefile
++++ b/drivers/iio/proximity/Makefile
+@@ -8,6 +8,7 @@ obj-$(CONFIG_AS3935)		+= as3935.o
+ obj-$(CONFIG_CROS_EC_MKBP_PROXIMITY) += cros_ec_mkbp_proximity.o
+ obj-$(CONFIG_D3323AA)		+= d3323aa.o
+ obj-$(CONFIG_HX9023S)		+= hx9023s.o
++obj-$(CONFIG_IIO_SPRD_SHUB_PROXIMITY) += sprd_shub_proximity.o
+ obj-$(CONFIG_IRSD200)		+= irsd200.o
+ obj-$(CONFIG_ISL29501)		+= isl29501.o
+ obj-$(CONFIG_LIDAR_LITE_V2)	+= pulsedlight-lidar-lite-v2.o
+diff --git a/drivers/iio/proximity/sprd_shub_proximity.c b/drivers/iio/proximity/sprd_shub_proximity.c
+new file mode 100644
+index 000000000000..cd455bc449d4
+--- /dev/null
++++ b/drivers/iio/proximity/sprd_shub_proximity.c
+@@ -0,0 +1,140 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Unisoc sensor hub IIO proximity sensor driver
++ *
++ * Copyright (C) 2025 Otto Pflüger
++ */
++
++#include <linux/mod_devicetable.h>
++#include <linux/iio/buffer.h>
++#include <linux/iio/common/sprd_shub.h>
++#include <linux/iio/kfifo_buf.h>
++#include <linux/platform_device.h>
++#include <linux/unaligned.h>
++
++static const struct iio_chan_spec shub_proximity_iio_channels[] = {
++	{
++		.type = IIO_PROXIMITY,
++		.scan_index = 0,
++		.scan_type = {
++			.sign = 's',
++			.realbits = 32,
++			.storagebits = 32,
++			.endianness = IIO_CPU,
++		},
++		.info_mask_separate = BIT(IIO_CHAN_INFO_SCALE) |
++				      BIT(IIO_CHAN_INFO_SAMP_FREQ),
++	},
++	{
++		.type = IIO_TIMESTAMP,
++		.channel = -1,
++		.scan_index = 1,
++		.scan_type = {
++			.sign = 'u',
++			.realbits = 64,
++			.storagebits = 64,
++			.endianness = IIO_CPU,
++		},
++	},
++};
++
++static int shub_proximity_read_raw(struct iio_dev *iio_dev,
++				   const struct iio_chan_spec *chan, int *val,
++				   int *val2, long mask)
++{
++	switch (mask) {
++	case IIO_CHAN_INFO_SCALE:
++		*val = 1;
++		return IIO_VAL_INT;
++
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		return sprd_shub_read_freq(iio_dev, val, val2);
++	}
++
++	return -EINVAL;
++}
++
++static int shub_proximity_write_raw(struct iio_dev *iio_dev,
++				    const struct iio_chan_spec *chan, int val,
++				    int val2, long mask)
++{
++	switch (mask) {
++	case IIO_CHAN_INFO_SAMP_FREQ:
++		return sprd_shub_write_freq(iio_dev, val, val2);
++	}
++
++	return -EINVAL;
++}
++
++static const struct iio_info shub_proximity_iio_info = {
++	.read_raw = shub_proximity_read_raw,
++	.write_raw = shub_proximity_write_raw,
++	.read_avail = sprd_shub_read_avail,
++};
++
++static void shub_proximity_process(struct iio_dev *iio_dev, void *data, u64 timestamp)
++{
++	struct sprd_shub_sensor_priv *priv = iio_priv(iio_dev);
++	s32 buf[4];
++
++	if (test_bit(0, &priv->scan_mask))
++		buf[0] = get_unaligned_le32(data) ? 0 : 1;
++
++	iio_push_to_buffers_with_timestamp(iio_dev, buf, timestamp);
++}
++
++static int sprd_shub_proximity_probe(struct platform_device *pdev)
++{
++	struct iio_dev *iio_dev;
++	struct sprd_shub_sensor_priv *priv;
++	int ret;
++
++	iio_dev = devm_iio_device_alloc(&pdev->dev, sizeof(*priv));
++	if (!iio_dev)
++		return -ENOMEM;
++
++	priv = iio_priv(iio_dev);
++	priv->sensor = *(struct sprd_shub_sensor **)pdev->dev.platform_data;
++	priv->process = shub_proximity_process;
++
++	iio_dev->name = "sprd-shub-proximity";
++	iio_dev->info = &shub_proximity_iio_info;
++	iio_dev->channels = shub_proximity_iio_channels;
++	iio_dev->num_channels = ARRAY_SIZE(shub_proximity_iio_channels);
++
++	ret = devm_iio_kfifo_buffer_setup(&pdev->dev, iio_dev, &sprd_shub_buffer_ops);
++	if (ret)
++		return ret;
++
++	ret = devm_iio_device_register(&pdev->dev, iio_dev);
++	if (ret)
++		return ret;
++
++	platform_set_drvdata(pdev, iio_dev);
++
++	return 0;
++}
++
++static void sprd_shub_proximity_remove(struct platform_device *pdev)
++{
++	platform_set_drvdata(pdev, NULL);
++}
++
++static const struct platform_device_id sprd_shub_proximity_ids[] = {
++	{ .name = "sprd-shub-proximity" },
++	{ }
++};
++MODULE_DEVICE_TABLE(platform, sprd_shub_proximity_ids);
++
++static struct platform_driver sprd_shub_proximity_driver = {
++	.probe = sprd_shub_proximity_probe,
++	.remove = sprd_shub_proximity_remove,
++	.driver	= {
++		.name = "sprd_shub_proximity",
++	},
++	.id_table = sprd_shub_proximity_ids,
++};
++module_platform_driver(sprd_shub_proximity_driver);
++
++MODULE_DESCRIPTION("Unisoc sensor hub proximity sensor driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/input/ff-memless.c b/drivers/input/ff-memless.c
+index 3069436148ec..0477f582b824 100644
+--- a/drivers/input/ff-memless.c
++++ b/drivers/input/ff-memless.c
+@@ -24,10 +24,10 @@ MODULE_AUTHOR("Anssi Hannula <anssi.hannula@gmail.com>");
+ MODULE_DESCRIPTION("Force feedback support for memoryless devices");
+ 
+ /* Number of effects handled with memoryless devices */
+-#define FF_MEMLESS_EFFECTS	16
++#define FF_MEMLESS_EFFECTS	64
+ 
+ /* Envelope update interval in ms */
+-#define FF_ENVELOPE_INTERVAL	50
++#define FF_ENVELOPE_INTERVAL	10
+ 
+ #define FF_EFFECT_STARTED	0
+ #define FF_EFFECT_PLAYING	1
+diff --git a/drivers/input/joystick/Kconfig b/drivers/input/joystick/Kconfig
+index 7755e5b454d2..2b8dc83ca92d 100644
+--- a/drivers/input/joystick/Kconfig
++++ b/drivers/input/joystick/Kconfig
+@@ -364,6 +364,8 @@ config JOYSTICK_PSXPAD_SPI_FF
+ 
+ 	  To drive rumble motor a dedicated power supply is required.
+ 
++source "drivers/input/joystick/spi-mcu-joypad/Kconfig"
++
+ config JOYSTICK_PXRC
+ 	tristate "PhoenixRC Flight Controller Adapter"
+ 	depends on USB_ARCH_HAS_HCD
+diff --git a/drivers/input/joystick/Makefile b/drivers/input/joystick/Makefile
+index 9976f596a920..7d377256fed6 100644
+--- a/drivers/input/joystick/Makefile
++++ b/drivers/input/joystick/Makefile
+@@ -26,6 +26,7 @@ obj-$(CONFIG_JOYSTICK_MAGELLAN)		+= magellan.o
+ obj-$(CONFIG_JOYSTICK_MAPLE)		+= maplecontrol.o
+ obj-$(CONFIG_JOYSTICK_N64)		+= n64joy.o
+ obj-$(CONFIG_JOYSTICK_PSXPAD_SPI)	+= psxpad-spi.o
++obj-$(CONFIG_JOYSTICK_SPI_MCU_JOYPAD)	+= spi-mcu-joypad/
+ obj-$(CONFIG_JOYSTICK_PXRC)		+= pxrc.o
+ obj-$(CONFIG_JOYSTICK_QWIIC)		+= qwiic-joystick.o
+ obj-$(CONFIG_JOYSTICK_SEESAW)		+= adafruit-seesaw.o
+diff --git a/drivers/input/joystick/spi-mcu-joypad/Kconfig b/drivers/input/joystick/spi-mcu-joypad/Kconfig
+new file mode 100644
+index 000000000000..0983a3c37f57
+--- /dev/null
++++ b/drivers/input/joystick/spi-mcu-joypad/Kconfig
+@@ -0,0 +1,15 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++config JOYSTICK_SPI_MCU_JOYPAD
++	tristate "SPI MCU Joypad (Anbernic analog sticks + RGB LEDs)"
++	depends on SPI
++	depends on LEDS_CLASS_MULTICOLOR || LEDS_CLASS_MULTICOLOR=n
++	help
++	  Say Y here if you have an Anbernic handheld with analog sticks
++	  and RGB LEDs controlled by an MCU over SPI.
++
++	  The driver exposes six analog axes via the input subsystem and
++	  two RGB LED rings (one per stick) via the multicolor LED class.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called spi-mcu-joypad.
+diff --git a/drivers/input/joystick/spi-mcu-joypad/Makefile b/drivers/input/joystick/spi-mcu-joypad/Makefile
+new file mode 100644
+index 000000000000..999f2d654d23
+--- /dev/null
++++ b/drivers/input/joystick/spi-mcu-joypad/Makefile
+@@ -0,0 +1,7 @@
++# SPDX-License-Identifier: GPL-2.0-only
++#
++# Makefile for the SPI MCU Joypad driver
++#
++
++obj-$(CONFIG_JOYSTICK_SPI_MCU_JOYPAD)	+= spi-mcu-joypad.o
++spi-mcu-joypad-y			:= spi-mcu-joypad-core.o spi-mcu-joypad-input.o spi-mcu-joypad-leds.o
+diff --git a/drivers/input/joystick/spi-mcu-joypad/spi-mcu-joypad-core.c b/drivers/input/joystick/spi-mcu-joypad/spi-mcu-joypad-core.c
+new file mode 100644
+index 000000000000..432c7ddf9a1e
+--- /dev/null
++++ b/drivers/input/joystick/spi-mcu-joypad/spi-mcu-joypad-core.c
+@@ -0,0 +1,332 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * SPI MCU Joypad — core driver
++ *
++ * Manages the SPI transport, periodic polling via delayed_work, and
++ * RX parsing.  Delegates input event reporting and LED control to
++ * companion translation units compiled into the same module.
++ *
++ */
++
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/pm.h>
++#include <linux/unaligned.h>
++
++#include "spi-mcu-joypad.h"
++
++/*
++ * The MCU expects this ASCII header at the start of every TX frame.
++ * Derived from tracing the original kernel module's probe sequence.
++ */
++static const u8 mcu_base_cmd[] = { 'Z', ':', 'f', 'f', 0x00, '\r', '\n' };
++
++static void mcu_init_tx(struct mcu_joypad *mjp)
++{
++	memset(mjp->tx_buf, 0, MCU_BUF_LEN);
++	memcpy(mjp->tx_buf, mcu_base_cmd, sizeof(mcu_base_cmd));
++}
++
++/*
++ * Brightness is expected as pre-scaled RGB values by the MCU.
++ */
++static inline u8 scale_component(u8 val, u8 level)
++{
++	return (u8)(((u16)val * (u16)level) / 255u);
++}
++
++/*
++ * CRC-16/XMODEM — polynomial 0x1021, init 0x0000, no reflection/XOR.
++ * The MCU validates this before applying LED commands.
++ */
++static u16 mcu_crc16_xmodem(const u8 *data, size_t len)
++{
++	u16 crc = 0x0000;
++	size_t i;
++	int j;
++
++	for (i = 0; i < len; i++) {
++		crc ^= (u16)data[i] << 8;
++		for (j = 0; j < 8; j++) {
++			if (crc & 0x8000)
++				crc = (crc << 1) ^ 0x1021;
++			else
++				crc <<= 1;
++		}
++	}
++	return crc;
++}
++
++/*
++ * Encode current LED state into tx_buf and stamp the CRC.
++ * Caller must hold tx_lock.
++ * Each ring (left/right stick) is exposed as a single multicolor LED.
++ */
++void mcu_joypad_encode_leds(struct mcu_joypad *mjp)
++{
++	u8 level;
++	u16 crc;
++	int ring, slot;
++
++	mjp->tx_buf[MCU_TX_LED_MODE]   = mjp->led_mode;
++	mjp->tx_buf[MCU_TX_LED_SWITCH] = mjp->led_switch;
++	mjp->tx_buf[MCU_TX_LED_SPEED]  = mjp->led_speed;
++
++	level = mjp->mc_leds[0].led_cdev.brightness;
++	mjp->tx_buf[MCU_TX_LED_LEVEL] = level;
++
++	for (ring = 0; ring < MCU_LED_RINGS; ring++) {
++		struct mc_subled *sub = mjp->mc_leds[ring].subled_info;
++		u8 r = scale_component(sub[0].intensity, level);
++		u8 g = scale_component(sub[1].intensity, level);
++		u8 b = scale_component(sub[2].intensity, level);
++
++		for (slot = 0; slot < MCU_LEDS_PER_RING; slot++) {
++			unsigned int off = MCU_TX_LED_RGB_BASE +
++				((ring * MCU_LEDS_PER_RING + slot) *
++				 MCU_LED_COLORS);
++
++			mjp->tx_buf[off + 0] = r;
++			mjp->tx_buf[off + 1] = g;
++			mjp->tx_buf[off + 2] = b;
++		}
++	}
++
++	/* Stamp sequence counter and CRC-16/XMODEM. */
++	mjp->tx_buf[MCU_TX_LED_SEQ] = mjp->led_seq++;
++	crc = mcu_crc16_xmodem(&mjp->tx_buf[MCU_TX_CRC_START],
++			       MCU_TX_CRC_LEN);
++	mjp->tx_buf[MCU_TX_LED_CRC]     = crc >> 8;
++	mjp->tx_buf[MCU_TX_LED_CRC + 1] = crc & 0xff;
++
++	mjp->led_dirty = false;
++}
++
++/* ---- RX parsing --------------------------------------------------------- */
++
++/*
++ * Validate the MCU reply at rx_buf + MCU_REPLY_OFFSET before
++ * extracting axis values.
++ * 
++ * Axis output order (after the non-linear remapping from the MCU):
++ *   axes[0] = lx, axes[1] = ly, axes[2] = rx,
++ *   axes[3] = ry, axes[4] = lt, axes[5] = rt
++ *
++ * Each value is left-shifted by 3 to expand the MCU's ~13-bit ADC
++ * samples into a 16-bit range.
++ */
++int mcu_parse_rx(struct mcu_joypad *mjp, u16 axes[MCU_NUM_AXES])
++{
++	const u8 *r = mjp->rx_buf + MCU_REPLY_OFFSET;
++	u16 sum = 0;
++	u16 raw[6];
++	int i;
++
++	/* MCU header */
++	if (r[0] != 'Z' || r[1] != ':')
++		return -EBADMSG;
++
++	/* Checksum over the 12 payload bytes to validate. */
++	for (i = 2; i <= 13; i++)
++		sum += r[i];
++
++	if ((sum & 0xff) != r[14] || (sum >> 8) != r[15])
++		return -EBADMSG;
++
++	/* Extract 6 little-endian u16 values from the payload. */
++	for (i = 0; i < 6; i++)
++		raw[i] = get_unaligned_le16(&r[2 + i * 2]);
++
++	/*
++	 * Non-linear remapping: the MCU sends raw0/raw1 for the physical
++	 * right stick and raw2/raw3 for the physical left stick, with
++	 * X and Y swapped within each pair.  Left-shift by 3 to expand
++	 * ADC range.
++	 */
++	axes[0] = raw[3] << 3;		/* lx (physical left stick) */
++	axes[1] = raw[2] << 3;		/* ly */
++	axes[2] = raw[1] << 3;		/* rx (physical right stick) */
++	axes[3] = raw[0] << 3;		/* ry */
++	axes[4] = raw[4] << 3;		/* lt */
++	axes[5] = raw[5] << 3;		/* rt */
++
++	if (mjp->swap_sticks) {
++		swap(axes[0], axes[2]);
++		swap(axes[1], axes[3]);
++	}
++
++	return 0;
++}
++
++static void mcu_joypad_poll(struct work_struct *work)
++{
++	struct mcu_joypad *mjp = container_of(work, struct mcu_joypad,
++					      poll_work.work);
++	struct spi_transfer xfer = {
++		.tx_buf = mjp->tx_buf,
++		.rx_buf = mjp->rx_buf,
++		.len    = MCU_BUF_LEN,
++	};
++	u16 axes[MCU_NUM_AXES];
++	int err;
++
++	mutex_lock(&mjp->tx_lock);
++	if (mjp->led_dirty)
++		mcu_joypad_encode_leds(mjp);
++	mutex_unlock(&mjp->tx_lock);
++
++	err = spi_sync_transfer(mjp->spi, &xfer, 1);
++	if (err) {
++		dev_err_ratelimited(mjp->dev, "SPI transfer failed: %d\n", err);
++		goto reschedule;
++	}
++
++	err = mcu_parse_rx(mjp, axes);
++	if (err) {
++		dev_dbg_ratelimited(mjp->dev, "RX parse failed (bad header/checksum)\n");
++		goto reschedule;
++	}
++
++	if (mjp->input_opened)
++		mcu_joypad_input_report(mjp, axes);
++
++reschedule:
++	schedule_delayed_work(&mjp->poll_work,
++			      msecs_to_jiffies(mjp->poll_interval_ms));
++}
++
++static int mcu_joypad_probe(struct spi_device *spi)
++{
++	struct mcu_joypad *mjp;
++	u32 val;
++	int err;
++
++	mjp = devm_kzalloc(&spi->dev, sizeof(*mjp), GFP_KERNEL);
++	if (!mjp)
++		return -ENOMEM;
++
++	mjp->spi = spi;
++	mjp->dev = &spi->dev;
++	spi_set_drvdata(spi, mjp);
++
++	mutex_init(&mjp->tx_lock);
++	INIT_DELAYED_WORK(&mjp->poll_work, mcu_joypad_poll);
++
++	/* Optional enable/power GPIO for the MCU. */
++	mjp->enable_gpio = devm_gpiod_get_optional(&spi->dev, "enable",
++						   GPIOD_OUT_HIGH);
++	if (IS_ERR(mjp->enable_gpio))
++		return dev_err_probe(&spi->dev, PTR_ERR(mjp->enable_gpio),
++				     "failed to get enable GPIO\n");
++	if (mjp->enable_gpio)
++		msleep(20);
++
++	spi->mode = SPI_MODE_0;
++	spi->bits_per_word = 8;
++	err = spi_setup(spi);
++	if (err) {
++		dev_err(&spi->dev, "SPI setup failed: %d\n", err);
++		return err;
++	}
++
++	mjp->poll_interval_ms = MCU_DEFAULT_POLL_MS;
++	if (!device_property_read_u32(&spi->dev, "poll-interval-ms", &val))
++		mjp->poll_interval_ms = val;
++
++	mjp->swap_sticks = device_property_read_bool(&spi->dev, "swap-sticks");
++
++	mcu_init_tx(mjp);
++
++	err = mcu_joypad_input_register(mjp);
++	if (err)
++		return err;
++
++	/*
++	 * Auto-calibrate stick centers. This runs MCU_CAL_FRAMES SPI
++	 * transfers with sticks at rest to determine the zero position.
++	 */
++	err = mcu_joypad_calibrate(mjp);
++	if (err)
++		dev_warn(&spi->dev, "auto-calibration failed (%d), using defaults\n", err);
++
++	err = mcu_joypad_leds_register(mjp);
++	if (err)
++		return err;
++
++	schedule_delayed_work(&mjp->poll_work,
++			      msecs_to_jiffies(mjp->poll_interval_ms));
++
++	dev_info(&spi->dev, "MCU joypad ready (poll every %u ms)\n",
++		 mjp->poll_interval_ms);
++	return 0;
++}
++
++static void mcu_joypad_remove(struct spi_device *spi)
++{
++	struct mcu_joypad *mjp = spi_get_drvdata(spi);
++
++	cancel_delayed_work_sync(&mjp->poll_work);
++	mcu_joypad_leds_unregister(mjp);
++}
++
++/* ---- PM ops ------------------------------------------------------------- */
++
++static int mcu_joypad_suspend(struct device *dev)
++{
++	struct spi_device *spi = to_spi_device(dev);
++	struct mcu_joypad *mjp = spi_get_drvdata(spi);
++
++	cancel_delayed_work_sync(&mjp->poll_work);
++	mcu_joypad_leds_suspend(mjp);
++
++	return 0;
++}
++
++static int mcu_joypad_resume(struct device *dev)
++{
++	struct spi_device *spi = to_spi_device(dev);
++	struct mcu_joypad *mjp = spi_get_drvdata(spi);
++
++	mutex_lock(&mjp->tx_lock);
++	mcu_init_tx(mjp);
++	mjp->led_switch = 1;
++	mjp->led_dirty = true;
++	mutex_unlock(&mjp->tx_lock);
++
++	schedule_delayed_work(&mjp->poll_work,
++			      msecs_to_jiffies(mjp->poll_interval_ms));
++
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(mcu_joypad_pm, mcu_joypad_suspend,
++				mcu_joypad_resume);
++
++static const struct of_device_id mcu_joypad_of_match[] = {
++	{ .compatible = "anbernic,spi-mcu-joypad" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mcu_joypad_of_match);
++
++static const struct spi_device_id mcu_joypad_spi_id[] = {
++	{ "spi-mcu-joypad", 0 },
++	{ }
++};
++MODULE_DEVICE_TABLE(spi, mcu_joypad_spi_id);
++
++static struct spi_driver mcu_joypad_driver = {
++	.driver = {
++		.name		= "spi-mcu-joypad",
++		.of_match_table	= mcu_joypad_of_match,
++		.pm		= pm_sleep_ptr(&mcu_joypad_pm),
++	},
++	.id_table	= mcu_joypad_spi_id,
++	.probe		= mcu_joypad_probe,
++	.remove		= mcu_joypad_remove,
++};
++module_spi_driver(mcu_joypad_driver);
++
++MODULE_AUTHOR("ROCKNIX");
++MODULE_DESCRIPTION("SPI MCU Joypad — analog sticks and RGB LEDs");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/input/joystick/spi-mcu-joypad/spi-mcu-joypad-input.c b/drivers/input/joystick/spi-mcu-joypad/spi-mcu-joypad-input.c
+new file mode 100644
+index 000000000000..828b511b5a59
+--- /dev/null
++++ b/drivers/input/joystick/spi-mcu-joypad/spi-mcu-joypad-input.c
+@@ -0,0 +1,424 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * SPI MCU Joypad — input subsystem
++ *
++ * Registers an input_dev with 6 ABS axes.  Handles:
++ *   - Auto-center calibration at probe (average N frames)
++ *   - Asymmetric per-axis range mapping to signed [-32767..32767]
++ *   - Per-stick radial deadzone with edge rescaling
++ *   - Per-trigger linear deadzone with edge rescaling
++ *   - sysfs attributes for runtime deadzone tuning
++ */
++
++#include <linux/math.h>
++
++#include "spi-mcu-joypad.h"
++
++static s32 calibrate_axis(s32 raw, s32 cal_min, s32 cal_max, s32 cal_zero)
++{
++	s32 result = 0;
++
++	if (raw > cal_zero) {
++		s32 range = cal_max - cal_zero;
++
++		if (range > 0) {
++			result = ((raw - cal_zero) * MCU_AXIS_MAX) / range;
++			result = min_t(s32, result, MCU_AXIS_MAX);
++		}
++	} else if (raw < cal_zero) {
++		s32 range = cal_zero - cal_min;
++
++		if (range > 0) {
++			result = -((cal_zero - raw) * (-MCU_AXIS_MIN)) / range;
++			result = max_t(s32, result, MCU_AXIS_MIN);
++		}
++	}
++
++	return result;
++}
++
++static void apply_radial_deadzone(s32 *px, s32 *py, u32 deadzone)
++{
++	s32 x = *px;
++	s32 y = *py;
++	u64 mag_sq = (s64)x * x + (s64)y * y;
++	u64 dead_sq = (u64)deadzone * deadzone;
++	u32 mag;
++
++	if (deadzone == 0)
++		return;
++
++	if (mag_sq <= dead_sq) {
++		*px = 0;
++		*py = 0;
++		return;
++	}
++
++	/* Rescale: map [deadzone..max_dist] -> [0..max_dist]. */
++	mag = int_sqrt(mag_sq);
++	if (mag > 0) {
++		*px = (s32)((s64)x * (mag - deadzone) / mag);
++		*py = (s32)((s64)y * (mag - deadzone) / mag);
++	}
++}
++
++static s32 apply_linear_deadzone(s32 val, u32 deadzone)
++{
++	s32 sign, abs_val;
++
++	if (deadzone == 0)
++		return val;
++
++	sign = (val >= 0) ? 1 : -1;
++	abs_val = abs(val);
++
++	if (abs_val <= (s32)deadzone)
++		return 0;
++
++	/* Rescale: [deadzone..AXIS_MAX] -> [0..AXIS_MAX]. */
++	return sign * (s32)(((s64)(abs_val - deadzone) * MCU_AXIS_MAX) /
++			    (MCU_AXIS_MAX - (s32)deadzone));
++}
++
++/*
++ * Read MCU_CAL_FRAMES SPI frames and average the raw axis values to
++ * determine the at-rest center for each stick and trigger.
++ */
++
++int mcu_joypad_calibrate(struct mcu_joypad *mjp)
++{
++	struct spi_transfer xfer = {
++		.tx_buf = mjp->tx_buf,
++		.rx_buf = mjp->rx_buf,
++		.len    = MCU_BUF_LEN,
++	};
++	u32 sum[MCU_NUM_AXES] = { };
++	int good_frames = 0;
++	u16 axes[MCU_NUM_AXES];
++	int i, err;
++
++	dev_info(mjp->dev, "auto-calibration: reading %d frames...\n",
++		 MCU_CAL_FRAMES);
++
++	for (i = 0; i < MCU_CAL_FRAMES + 10; i++) {
++		err = spi_sync_transfer(mjp->spi, &xfer, 1);
++		if (err) {
++			dev_dbg(mjp->dev, "cal: SPI error %d on frame %d\n",
++				err, i);
++			msleep(mjp->poll_interval_ms);
++			continue;
++		}
++
++		err = mcu_parse_rx(mjp, axes);
++		if (err) {
++			msleep(mjp->poll_interval_ms);
++			continue;
++		}
++
++		for (int a = 0; a < MCU_NUM_AXES; a++)
++			sum[a] += axes[a];
++		good_frames++;
++
++		if (good_frames >= MCU_CAL_FRAMES)
++			break;
++
++		msleep(mjp->poll_interval_ms);
++	}
++
++	if (good_frames == 0) {
++		dev_err(mjp->dev, "auto-calibration failed: no valid frames\n");
++		return -EIO;
++	}
++
++	/* Left stick */
++	mjp->left_cal.x_zero = sum[0] / good_frames;
++	mjp->left_cal.y_zero = sum[1] / good_frames;
++
++	/* Right stick */
++	mjp->right_cal.x_zero = sum[2] / good_frames;
++	mjp->right_cal.y_zero = sum[3] / good_frames;
++
++	/* Triggers */
++	mjp->trig_l_zero = sum[4] / good_frames;
++	mjp->trig_r_zero = sum[5] / good_frames;
++
++	/*
++	 * Seed min/max for dynamic tracking.  If DT provided a range,
++	 * keep it as the starting point so it gives usable scaling from
++	 * the first frame.  Otherwise seed to the zero point so the
++	 * range grows from nothing as the user exercises the sticks.
++	 */
++	if (!mjp->left_cal.has_dt_range) {
++		mjp->left_cal.x_min = mjp->left_cal.x_zero;
++		mjp->left_cal.x_max = mjp->left_cal.x_zero;
++		mjp->left_cal.y_min = mjp->left_cal.y_zero;
++		mjp->left_cal.y_max = mjp->left_cal.y_zero;
++	}
++	if (!mjp->right_cal.has_dt_range) {
++		mjp->right_cal.x_min = mjp->right_cal.x_zero;
++		mjp->right_cal.x_max = mjp->right_cal.x_zero;
++		mjp->right_cal.y_min = mjp->right_cal.y_zero;
++		mjp->right_cal.y_max = mjp->right_cal.y_zero;
++	}
++
++	mjp->calibrated = true;
++
++	dev_info(mjp->dev,
++		 "auto-calibration complete: L(%d,%d) R(%d,%d) T(%d,%d)\n",
++		 mjp->left_cal.x_zero, mjp->left_cal.y_zero,
++		 mjp->right_cal.x_zero, mjp->right_cal.y_zero,
++		 mjp->trig_l_zero, mjp->trig_r_zero);
++
++	return 0;
++}
++
++/*
++ * Update dynamic min/max tracking for a stick calibration pair.
++ * Called every poll cycle so the scaling range adapts to the actual
++ * physical limits of each stick as the user exercises them.
++ */
++static void update_minmax(struct mcu_stick_cal *cal, s32 x, s32 y)
++{
++	if (x < cal->x_min)
++		cal->x_min = x;
++	if (x > cal->x_max)
++		cal->x_max = x;
++	if (y < cal->y_min)
++		cal->y_min = y;
++	if (y > cal->y_max)
++		cal->y_max = y;
++}
++
++void mcu_joypad_input_report(struct mcu_joypad *mjp, const u16 raw[MCU_NUM_AXES])
++{
++	struct mcu_stick_cal *lc = &mjp->left_cal;
++	struct mcu_stick_cal *rc = &mjp->right_cal;
++	s32 lx, ly, rx, ry, lt, rt;
++
++	/* Track actual physical range so calibration scaling is correct. */
++	update_minmax(lc, (s32)raw[0], (s32)raw[1]);
++	update_minmax(rc, (s32)raw[2], (s32)raw[3]);
++
++	/* Asymmetric calibration: raw -> signed [-32767..32767]. */
++	lx = calibrate_axis(raw[0], lc->x_min, lc->x_max, lc->x_zero);
++	ly = calibrate_axis(raw[1], lc->y_min, lc->y_max, lc->y_zero);
++	rx = calibrate_axis(raw[2], rc->x_min, rc->x_max, rc->x_zero);
++	ry = calibrate_axis(raw[3], rc->y_min, rc->y_max, rc->y_zero);
++	lt = calibrate_axis(raw[4], MCU_RAW_MIN, MCU_RAW_MAX, mjp->trig_l_zero);
++	rt = calibrate_axis(raw[5], MCU_RAW_MIN, MCU_RAW_MAX, mjp->trig_r_zero);
++
++	apply_radial_deadzone(&lx, &ly, mjp->deadzone_left);
++	apply_radial_deadzone(&rx, &ry, mjp->deadzone_right);
++
++	lt = apply_linear_deadzone(lt, mjp->deadzone_triggers);
++	rt = apply_linear_deadzone(rt, mjp->deadzone_triggers);
++
++	input_report_abs(mjp->input, ABS_X,  lx);
++	input_report_abs(mjp->input, ABS_Y,  ly);
++	input_report_abs(mjp->input, ABS_RX, rx);
++	input_report_abs(mjp->input, ABS_RY, ry);
++	input_report_abs(mjp->input, ABS_Z,  lt);
++	input_report_abs(mjp->input, ABS_RZ, rt);
++	input_sync(mjp->input);
++}
++
++static ssize_t deadzone_left_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	struct mcu_joypad *mjp = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n", mjp->deadzone_left);
++}
++
++static ssize_t deadzone_left_store(struct device *dev,
++				   struct device_attribute *attr,
++				   const char *buf, size_t count)
++{
++	struct mcu_joypad *mjp = dev_get_drvdata(dev);
++	u32 val;
++
++	if (kstrtou32(buf, 0, &val))
++		return -EINVAL;
++	if (val > MCU_AXIS_MAX)
++		return -ERANGE;
++
++	mjp->deadzone_left = val;
++	return count;
++}
++static DEVICE_ATTR_RW(deadzone_left);
++
++static ssize_t deadzone_right_show(struct device *dev,
++				   struct device_attribute *attr, char *buf)
++{
++	struct mcu_joypad *mjp = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n", mjp->deadzone_right);
++}
++
++static ssize_t deadzone_right_store(struct device *dev,
++				    struct device_attribute *attr,
++				    const char *buf, size_t count)
++{
++	struct mcu_joypad *mjp = dev_get_drvdata(dev);
++	u32 val;
++
++	if (kstrtou32(buf, 0, &val))
++		return -EINVAL;
++	if (val > MCU_AXIS_MAX)
++		return -ERANGE;
++
++	mjp->deadzone_right = val;
++	return count;
++}
++static DEVICE_ATTR_RW(deadzone_right);
++
++static ssize_t deadzone_triggers_show(struct device *dev,
++				      struct device_attribute *attr, char *buf)
++{
++	struct mcu_joypad *mjp = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n", mjp->deadzone_triggers);
++}
++
++static ssize_t deadzone_triggers_store(struct device *dev,
++				       struct device_attribute *attr,
++				       const char *buf, size_t count)
++{
++	struct mcu_joypad *mjp = dev_get_drvdata(dev);
++	u32 val;
++
++	if (kstrtou32(buf, 0, &val))
++		return -EINVAL;
++	if (val > MCU_AXIS_MAX)
++		return -ERANGE;
++
++	mjp->deadzone_triggers = val;
++	return count;
++}
++static DEVICE_ATTR_RW(deadzone_triggers);
++
++static struct attribute *mcu_joypad_input_attrs[] = {
++	&dev_attr_deadzone_left.attr,
++	&dev_attr_deadzone_right.attr,
++	&dev_attr_deadzone_triggers.attr,
++	NULL,
++};
++
++static const struct attribute_group mcu_joypad_input_attr_group = {
++	.attrs = mcu_joypad_input_attrs,
++};
++
++static int mcu_joypad_input_open(struct input_dev *input)
++{
++	struct mcu_joypad *mjp = input_get_drvdata(input);
++
++	mjp->input_opened = true;
++	return 0;
++}
++
++static void mcu_joypad_input_close(struct input_dev *input)
++{
++	struct mcu_joypad *mjp = input_get_drvdata(input);
++
++	mjp->input_opened = false;
++}
++
++static void mcu_joypad_init_cal_defaults(struct mcu_joypad *mjp)
++{
++	struct device *dev = mjp->dev;
++
++	/*
++	 * Analog stick ranges. If DT provides min/max, use them as the
++	 * initial scaling range (auto-cal still captures the zero point,
++	 * and dynamic tracking will refine further).  Without DT values,
++	 * auto-cal seeds min/max to the zero point so range grows from
++	 * nothing as the user exercises the sticks.
++	 */
++	mjp->left_cal.has_dt_range =
++		!device_property_read_u32(dev, "abs-x-min",
++					 (u32 *)&mjp->left_cal.x_min) |
++		!device_property_read_u32(dev, "abs-x-max",
++					 (u32 *)&mjp->left_cal.x_max) |
++		!device_property_read_u32(dev, "abs-y-min",
++					 (u32 *)&mjp->left_cal.y_min) |
++		!device_property_read_u32(dev, "abs-y-max",
++					 (u32 *)&mjp->left_cal.y_max);
++	if (!mjp->left_cal.has_dt_range) {
++		mjp->left_cal.x_min = MCU_RAW_MIN;
++		mjp->left_cal.x_max = MCU_RAW_MAX;
++		mjp->left_cal.y_min = MCU_RAW_MIN;
++		mjp->left_cal.y_max = MCU_RAW_MAX;
++	}
++
++	mjp->right_cal.has_dt_range =
++		!device_property_read_u32(dev, "abs-rx-min",
++					 (u32 *)&mjp->right_cal.x_min) |
++		!device_property_read_u32(dev, "abs-rx-max",
++					 (u32 *)&mjp->right_cal.x_max) |
++		!device_property_read_u32(dev, "abs-ry-min",
++					 (u32 *)&mjp->right_cal.y_min) |
++		!device_property_read_u32(dev, "abs-ry-max",
++					 (u32 *)&mjp->right_cal.y_max);
++	if (!mjp->right_cal.has_dt_range) {
++		mjp->right_cal.x_min = MCU_RAW_MIN;
++		mjp->right_cal.x_max = MCU_RAW_MAX;
++		mjp->right_cal.y_min = MCU_RAW_MIN;
++		mjp->right_cal.y_max = MCU_RAW_MAX;
++	}
++
++	/* Fallback center at midpoint, auto-cal will overwrite. */
++	mjp->left_cal.x_zero  = (mjp->left_cal.x_min + mjp->left_cal.x_max) / 2;
++	mjp->left_cal.y_zero  = (mjp->left_cal.y_min + mjp->left_cal.y_max) / 2;
++	mjp->right_cal.x_zero = (mjp->right_cal.x_min + mjp->right_cal.x_max) / 2;
++	mjp->right_cal.y_zero = (mjp->right_cal.y_min + mjp->right_cal.y_max) / 2;
++	mjp->trig_l_zero = (MCU_RAW_MIN + MCU_RAW_MAX) / 2;
++	mjp->trig_r_zero = (MCU_RAW_MIN + MCU_RAW_MAX) / 2;
++
++	/* Deadzone defaults, overridable from DT. */
++	mjp->deadzone_left     = MCU_DEADZONE_DEFAULT;
++	mjp->deadzone_right    = MCU_DEADZONE_DEFAULT;
++	mjp->deadzone_triggers = MCU_DEADZONE_DEFAULT;
++	device_property_read_u32(dev, "deadzone-left",     &mjp->deadzone_left);
++	device_property_read_u32(dev, "deadzone-right",    &mjp->deadzone_right);
++	device_property_read_u32(dev, "deadzone-triggers", &mjp->deadzone_triggers);
++}
++
++int mcu_joypad_input_register(struct mcu_joypad *mjp)
++{
++	struct input_dev *input;
++	int err;
++
++	static const unsigned int axis_codes[MCU_NUM_AXES] = {
++		ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_Z, ABS_RZ,
++	};
++
++	mcu_joypad_init_cal_defaults(mjp);
++
++	input = devm_input_allocate_device(mjp->dev);
++	if (!input)
++		return -ENOMEM;
++
++	mjp->input = input;
++	input_set_drvdata(input, mjp);
++
++	input->name = "MCU Joypad";
++	input->phys = dev_name(mjp->dev);
++	input->id.bustype = BUS_SPI;
++
++	input->open  = mcu_joypad_input_open;
++	input->close = mcu_joypad_input_close;
++
++	for (int i = 0; i < MCU_NUM_AXES; i++)
++		input_set_abs_params(input, axis_codes[i],
++				     MCU_AXIS_MIN, MCU_AXIS_MAX, 0, 0);
++
++	err = input_register_device(input);
++	if (err)
++		return err;
++
++	err = devm_device_add_group(mjp->dev, &mcu_joypad_input_attr_group);
++	if (err)
++		dev_warn(mjp->dev, "failed to create deadzone sysfs: %d\n", err);
++
++	return 0;
++}
+diff --git a/drivers/input/joystick/spi-mcu-joypad/spi-mcu-joypad-leds.c b/drivers/input/joystick/spi-mcu-joypad/spi-mcu-joypad-leds.c
+new file mode 100644
+index 000000000000..3e25f381ce5c
+--- /dev/null
++++ b/drivers/input/joystick/spi-mcu-joypad/spi-mcu-joypad-leds.c
+@@ -0,0 +1,204 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * SPI MCU Joypad — LED subsystem
++ *
++ * Exposes two multicolor LEDs (one per joystick ring) and sysfs
++ * attributes for MCU-native animation modes (mode, speed, switch).
++ *
++ * LED commands in the TX buffer are only applied by the MCU when
++ * accompanied by a valid CRC-16/XMODEM, see mcu_encode_leds()
++ * in the core module.
++ */
++
++#include "spi-mcu-joypad.h"
++
++static int mcu_led_mc_set(struct led_classdev *cdev,
++			   enum led_brightness brightness)
++{
++	struct mcu_joypad *mjp = dev_get_drvdata(cdev->dev->parent);
++
++	mutex_lock(&mjp->tx_lock);
++	mjp->led_dirty = true;
++	mutex_unlock(&mjp->tx_lock);
++
++	return 0;
++}
++
++static ssize_t led_mode_show(struct device *dev,
++			     struct device_attribute *attr, char *buf)
++{
++	struct mcu_joypad *mjp = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n", mjp->led_mode);
++}
++
++static ssize_t led_mode_store(struct device *dev,
++			      struct device_attribute *attr,
++			      const char *buf, size_t count)
++{
++	struct mcu_joypad *mjp = dev_get_drvdata(dev);
++	u8 val;
++
++	if (kstrtou8(buf, 0, &val))
++		return -EINVAL;
++
++	mutex_lock(&mjp->tx_lock);
++	mjp->led_mode = val;
++	mjp->led_dirty = true;
++	mutex_unlock(&mjp->tx_lock);
++
++	return count;
++}
++static DEVICE_ATTR_RW(led_mode);
++
++static ssize_t led_switch_show(struct device *dev,
++			       struct device_attribute *attr, char *buf)
++{
++	struct mcu_joypad *mjp = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n", mjp->led_switch);
++}
++
++static ssize_t led_switch_store(struct device *dev,
++				struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	struct mcu_joypad *mjp = dev_get_drvdata(dev);
++	u8 val;
++
++	if (kstrtou8(buf, 0, &val))
++		return -EINVAL;
++	if (val > 1)
++		return -EINVAL;
++
++	mutex_lock(&mjp->tx_lock);
++	mjp->led_switch = val;
++	mjp->led_dirty = true;
++	mutex_unlock(&mjp->tx_lock);
++
++	return count;
++}
++static DEVICE_ATTR_RW(led_switch);
++
++static ssize_t led_speed_show(struct device *dev,
++			      struct device_attribute *attr, char *buf)
++{
++	struct mcu_joypad *mjp = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n", mjp->led_speed);
++}
++
++static ssize_t led_speed_store(struct device *dev,
++			       struct device_attribute *attr,
++			       const char *buf, size_t count)
++{
++	struct mcu_joypad *mjp = dev_get_drvdata(dev);
++	u8 val;
++
++	if (kstrtou8(buf, 0, &val))
++		return -EINVAL;
++
++	mutex_lock(&mjp->tx_lock);
++	mjp->led_speed = val;
++	mjp->led_dirty = true;
++	mutex_unlock(&mjp->tx_lock);
++
++	return count;
++}
++static DEVICE_ATTR_RW(led_speed);
++
++static struct attribute *mcu_joypad_led_attrs[] = {
++	&dev_attr_led_mode.attr,
++	&dev_attr_led_switch.attr,
++	&dev_attr_led_speed.attr,
++	NULL,
++};
++
++static const struct attribute_group mcu_joypad_led_attr_group = {
++	.attrs = mcu_joypad_led_attrs,
++};
++
++/* ---- Registration / teardown -------------------------------------------- */
++
++static const char * const ring_names[MCU_LED_RINGS] = {
++	"left",
++	"right",
++};
++
++int mcu_joypad_leds_register(struct mcu_joypad *mjp)
++{
++	int i, j, err;
++
++	mjp->led_mode   = 1; /* Solid  */
++	mjp->led_switch = 1; /* On     */
++	mjp->led_speed  = 0; /* Static */
++
++	for (i = 0; i < MCU_LED_RINGS; i++) {
++		struct led_classdev_mc *mc = &mjp->mc_leds[i];
++		struct led_classdev *cdev = &mc->led_cdev;
++
++		for (j = 0; j < MCU_LED_COLORS; j++) {
++			mjp->subled_info[i][j].color_index =
++				(j == 0) ? LED_COLOR_ID_RED :
++				(j == 1) ? LED_COLOR_ID_GREEN :
++					   LED_COLOR_ID_BLUE;
++			mjp->subled_info[i][j].intensity = 0;
++			mjp->subled_info[i][j].channel = j;
++		}
++
++		mc->subled_info = mjp->subled_info[i];
++		mc->num_colors = MCU_LED_COLORS;
++
++		cdev->name = devm_kasprintf(mjp->dev, GFP_KERNEL,
++					    "%s::joystick-%s",
++					    dev_name(mjp->dev),
++					    ring_names[i]);
++		if (!cdev->name)
++			return -ENOMEM;
++
++		cdev->brightness = 128;
++		cdev->max_brightness = 255;
++		cdev->brightness_set_blocking = mcu_led_mc_set;
++
++		err = devm_led_classdev_multicolor_register(mjp->dev, mc);
++		if (err) {
++			dev_err(mjp->dev,
++				"failed to register %s LED: %d\n",
++				ring_names[i], err);
++			return err;
++		}
++	}
++
++	err = devm_device_add_group(mjp->dev, &mcu_joypad_led_attr_group);
++	if (err)
++		dev_warn(mjp->dev, "failed to create LED sysfs: %d\n", err);
++
++	/* Push initial state on next poll. */
++	mutex_lock(&mjp->tx_lock);
++	mjp->led_dirty = true;
++	mutex_unlock(&mjp->tx_lock);
++
++	return 0;
++}
++
++void mcu_joypad_leds_unregister(struct mcu_joypad *mjp)
++{
++	/* Nothing to do. */
++}
++
++void mcu_joypad_leds_suspend(struct mcu_joypad *mjp)
++{
++	struct spi_transfer xfer = {
++		.tx_buf = mjp->tx_buf,
++		.rx_buf = mjp->rx_buf,
++		.len    = MCU_BUF_LEN,
++	};
++
++	mutex_lock(&mjp->tx_lock);
++	mjp->led_switch = 0;
++	mjp->led_dirty = true;
++	mcu_joypad_encode_leds(mjp);
++	mutex_unlock(&mjp->tx_lock);
++
++	spi_sync_transfer(mjp->spi, &xfer, 1);
++}
+diff --git a/drivers/input/joystick/spi-mcu-joypad/spi-mcu-joypad.h b/drivers/input/joystick/spi-mcu-joypad/spi-mcu-joypad.h
+new file mode 100644
+index 000000000000..f2298837bbc0
+--- /dev/null
++++ b/drivers/input/joystick/spi-mcu-joypad/spi-mcu-joypad.h
+@@ -0,0 +1,144 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * SPI MCU Joypad driver
++ *
++ * Analog joystick + RGB LED controller behind an SPI-connected MCU.
++ * A single 64-byte full-duplex transfer carries joystick state (RX)
++ * and LED configuration (TX) simultaneously.
++ */
++
++#ifndef _SPI_MCU_JOYPAD_H
++#define _SPI_MCU_JOYPAD_H
++
++#include <linux/delay.h>
++#include <linux/input.h>
++#include <linux/led-class-multicolor.h>
++#include <linux/mutex.h>
++#include <linux/spi/spi.h>
++#include <linux/workqueue.h>
++
++/* Protocol constants derived from MCU communication analysis. */
++#define MCU_BUF_LEN		0x40	/* 64-byte SPI transfer */
++#define MCU_REPLY_OFFSET	0x20	/* RX offset where "Z:" reply starts */
++#define MCU_REPLY_LEN		0x10	/* 16-byte reply window */
++#define MCU_PAYLOAD_BYTES	12		/* 6 x le16 axis values */
++
++/* TX buffer offsets for LED control bytes. */
++#define MCU_TX_LED_MODE		0x07
++#define MCU_TX_LED_SWITCH		0x08
++#define MCU_TX_LED_LEVEL		0x09
++#define MCU_TX_LED_SPEED		0x0A
++#define MCU_TX_LED_RGB_BASE	0x0B	/* First RGB triplet */
++#define MCU_TX_LED_SEQ			0x3C	/* Sequence counter (in CRC range) */
++#define MCU_TX_LED_CRC			0x3D	/* CRC-16/XMODEM, 2 bytes big-endian */
++
++/* CRC-16/XMODEM covers tx[0x07..0x3C] inclusive (54 bytes). */
++#define MCU_TX_CRC_START	0x07
++#define MCU_TX_CRC_LEN		54
++
++/*
++ * 16 TX RGB triplet slots: 8 per joystick ring.
++ * Slots 0-7 = left stick, slots 8-15 = right stick.
++ */
++#define MCU_LED_TX_SLOTS	16	/* Total TX triplet slots */
++#define MCU_LED_COLORS		3	/* R, G, B per slot */
++#define MCU_LEDS_PER_RING	8	/* Physical LEDs per stick */
++#define MCU_LED_RINGS		2	/* Left + right stick */
++
++/* Number of analog axes reported by the MCU. */
++#define MCU_NUM_AXES		6
++
++/* Default polling interval in ms (~200 Hz). */
++#define MCU_DEFAULT_POLL_MS	5
++
++/*
++ * Calibrated signed output range, centered at 0.
++ */
++#define MCU_AXIS_MIN		(-32767)
++#define MCU_AXIS_MAX		32767
++
++/*
++ * Raw axis range after the MCU's << 3 expansion.
++ * ~13-bit ADC shifted left 3 gives 0–65528 in practice; we use 0–65535
++ * as the default min/max since the calibration will handle the actual
++ * center offset.
++ */
++#define MCU_RAW_MIN		0
++#define MCU_RAW_MAX		65535
++
++/* Auto-calibration: number of SPI frames averaged to find stick center. */
++#define MCU_CAL_FRAMES		50
++
++/* Default radial deadzone (in calibrated axis units, 0–32767 scale). */
++#define MCU_DEADZONE_DEFAULT	3000
++
++/*
++ * Per-stick calibration data.
++ * x/y_zero is auto-calibrated at probe; min/max come from DT or defaults.
++ */
++struct mcu_stick_cal {
++	s32	x_min, x_max, x_zero;
++	s32	y_min, y_max, y_zero;
++	bool	has_dt_range;
++};
++
++struct mcu_joypad {
++	struct spi_device	*spi;
++	struct device		*dev;
++
++	/* Optional MCU power/enable GPIO. */
++	struct gpio_desc	*enable_gpio;
++
++	/* SPI transaction buffers. */
++	u8	tx_buf[MCU_BUF_LEN] ____cacheline_aligned;
++	u8	rx_buf[MCU_BUF_LEN] ____cacheline_aligned;
++
++	/*
++	 * Protects tx_buf from concurrent writes (LED brightness_set vs poll).
++	 * spi_sync sleeps, so a mutex is correct here.
++	 */
++	struct mutex		tx_lock;
++
++	/* Core polling that runs independently of input open/close. */
++	struct delayed_work	poll_work;
++	unsigned int		poll_interval_ms;
++
++	/* Input subsystem state. */
++	struct input_dev	*input;
++	bool			input_opened;
++
++	/* Stick calibration with center auto-detection, range from DT. */
++	struct mcu_stick_cal	left_cal;
++	struct mcu_stick_cal	right_cal;
++	s32			trig_l_zero;
++	s32			trig_r_zero;
++	bool			calibrated;
++	bool			swap_sticks;
++
++	/* Radial deadzone per stick pair and linear deadzone for triggers. */
++	u32			deadzone_left;
++	u32			deadzone_right;
++	u32			deadzone_triggers;
++
++	/* LED subsystem state — two rings (left/right stick). */
++	struct led_classdev_mc	mc_leds[MCU_LED_RINGS];
++	struct mc_subled	subled_info[MCU_LED_RINGS][MCU_LED_COLORS];
++	u8			led_mode;
++	u8			led_switch;
++	u8			led_speed;
++	u8			led_seq;	/* TX sequence counter */
++	bool			led_dirty;
++};
++
++int mcu_parse_rx(struct mcu_joypad *mjp, u16 axes[MCU_NUM_AXES]);
++void mcu_joypad_encode_leds(struct mcu_joypad *mjp);
++
++int mcu_joypad_input_register(struct mcu_joypad *mjp);
++void mcu_joypad_input_report(struct mcu_joypad *mjp, const u16 raw[MCU_NUM_AXES]);
++int mcu_joypad_calibrate(struct mcu_joypad *mjp);
++
++int mcu_joypad_leds_register(struct mcu_joypad *mjp);
++void mcu_joypad_leds_unregister(struct mcu_joypad *mjp);
++void mcu_joypad_leds_suspend(struct mcu_joypad *mjp);
++
++#endif /* _SPI_MCU_JOYPAD_H */
+diff --git a/drivers/input/misc/sc27xx-vibra.c b/drivers/input/misc/sc27xx-vibra.c
+index 7590f3a91db8..4c87a5b929d7 100644
+--- a/drivers/input/misc/sc27xx-vibra.c
++++ b/drivers/input/misc/sc27xx-vibra.c
+@@ -96,7 +96,8 @@ static int sc27xx_vibra_play(struct input_dev *input, void *data,
+ {
+ 	struct vibra_info *info = input_get_drvdata(input);
+ 
+-	info->strength = effect->u.rumble.weak_magnitude;
++	info->strength = max(effect->u.rumble.strong_magnitude,
++						effect->u.rumble.weak_magnitude);
+ 	schedule_work(&info->play_work);
+ 
+ 	return 0;
+@@ -180,6 +181,7 @@ static int sc27xx_vibra_probe(struct platform_device *pdev)
+ static const struct of_device_id sc27xx_vibra_of_match[] = {
+ 	{ .compatible = "sprd,sc2721-vibrator", .data = &sc2721_data },
+ 	{ .compatible = "sprd,sc2730-vibrator", .data = &sc2730_data },
++	{ .compatible = "sprd,ump9620-vibrator", .data = &sc2730_data },
+ 	{ .compatible = "sprd,sc2731-vibrator", .data = &sc2731_data },
+ 	{}
+ };
+diff --git a/drivers/input/touchscreen/edt-ft5x06.c b/drivers/input/touchscreen/edt-ft5x06.c
+index d6c3d033b83d..75767335400d 100644
+--- a/drivers/input/touchscreen/edt-ft5x06.c
++++ b/drivers/input/touchscreen/edt-ft5x06.c
+@@ -1194,6 +1194,31 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
+ 	if (error)
+ 		return error;
+ 
++	if (of_device_is_compatible(client->dev.of_node, "focaltech,fts")) {
++		struct regulator *vdd = devm_regulator_get_optional(&client->dev, "vdd");
++		struct gpio_desc *pwr_gpio, *fts_rst;
++
++		if (!IS_ERR(vdd)) {
++			error = regulator_enable(vdd);
++			if (error)
++				dev_warn(&client->dev, "fts: vdd enable failed: %d\n", error);
++		}
++
++		pwr_gpio = devm_gpiod_get_optional(&client->dev, "focaltech,power", GPIOD_OUT_HIGH);
++		if (!IS_ERR_OR_NULL(pwr_gpio)) {
++			gpiod_set_value_cansleep(pwr_gpio, 1);
++			msleep(10);
++		}
++
++		fts_rst = devm_gpiod_get_optional(&client->dev, "focaltech,reset", GPIOD_OUT_LOW);
++		if (!IS_ERR_OR_NULL(fts_rst)) {
++			gpiod_set_value_cansleep(fts_rst, 0);
++			msleep(10);
++			gpiod_set_value_cansleep(fts_rst, 1);
++			msleep(200);
++		}
++	}
++
+ 	tsdata->reset_gpio = devm_gpiod_get_optional(&client->dev,
+ 						     "reset", GPIOD_OUT_HIGH);
+ 	if (IS_ERR(tsdata->reset_gpio)) {
+@@ -1299,6 +1324,20 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
+ 	input_set_abs_params(input, ABS_MT_POSITION_Y,
+ 			     0, tsdata->num_y * 64 - 1, 0, 0);
+ 
++	if (of_device_is_compatible(client->dev.of_node, "focaltech,fts")) {
++		u32 coords[4];
++
++		if (!device_property_read_u32_array(&client->dev,
++						    "focaltech,display-coords",
++						    coords, 4) &&
++		    coords[2] > coords[0] && coords[3] > coords[1]) {
++			input_set_abs_params(input, ABS_MT_POSITION_X,
++					     coords[0], coords[2], 0, 0);
++			input_set_abs_params(input, ABS_MT_POSITION_Y,
++					     coords[1], coords[3], 0, 0);
++		}
++	}
++
+ 	touchscreen_parse_properties(input, true, &tsdata->prop);
+ 
+ 	error = input_mt_init_slots(input, tsdata->max_support_points,
+@@ -1510,6 +1549,7 @@ static const struct of_device_id edt_ft5x06_of_match[] = {
+ 	/* Note focaltech vendor prefix for compatibility with ft6236.c */
+ 	{ .compatible = "focaltech,ft6236", .data = &edt_ft6236_data },
+ 	{ .compatible = "focaltech,ft8201", .data = &edt_ft8201_data },
++	{ .compatible = "focaltech,fts", .data = &edt_ft8201_data },
+ 	{ .compatible = "focaltech,ft8716", .data = &edt_ft8716_data },
+ 	{ .compatible = "focaltech,ft8719", .data = &edt_ft8719_data },
+ 	{ /* sentinel */ }
+diff --git a/include/linux/iio/common/sprd_shub.h b/include/linux/iio/common/sprd_shub.h
+new file mode 100644
+index 000000000000..8fc7a786c2e3
+--- /dev/null
++++ b/include/linux/iio/common/sprd_shub.h
+@@ -0,0 +1,38 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#ifndef __SPRD_SHUB_H__
++#define __SPRD_SHUB_H__
++
++#include <linux/iio/iio.h>
++
++struct sprd_shub_sensor_priv {
++	struct sprd_shub_sensor *sensor;
++	void (*process)(struct iio_dev *iio_dev, void *data, u64 timestamp);
++
++	unsigned long scan_mask;
++	int freq_idx;
++	s32 calib_data[32];
++};
++
++extern const struct iio_buffer_setup_ops sprd_shub_buffer_ops;
++
++const struct iio_mount_matrix *
++sprd_shub_get_mount_matrix(const struct iio_dev *iio_dev,
++			   const struct iio_chan_spec *chan);
++
++int sprd_shub_calib_read(struct iio_dev *iio_dev, int idx, int *val);
++int sprd_shub_calib_write(struct iio_dev *iio_dev, int idx, int val);
++
++int sprd_shub_read_freq(struct iio_dev *iio_dev, int *val, int *val2);
++int sprd_shub_write_freq(struct iio_dev *iio_dev, int val, int val2);
++int sprd_shub_read_avail(struct iio_dev *iio_dev,
++			 struct iio_chan_spec const *chan,
++			 const int **vals, int *type,
++			 int *length, long mask);
++
++#define SPRD_SHUB_FIXED_SCALE	256
++
++void sprd_shub_process_xyz(struct iio_dev *iio_dev, void *data, u64 timestamp);
++void sprd_shub_process_single(struct iio_dev *iio_dev, void *data, u64 timestamp);
++
++#endif /* __SPRD_SHUB_H__ */

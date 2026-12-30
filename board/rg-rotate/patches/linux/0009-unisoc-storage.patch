@@ -1,0 +1,933 @@
+Subject: unisoc: eMMC, SD and UFS
+
+Unisoc T618 and T820 drivers past what mainline Linux 7.3.9 has.
+---
+ 6 files changed, 547 insertions(+), 37 deletions(-)
+
+diff --git a/drivers/mmc/core/block.c b/drivers/mmc/core/block.c
+index e760d13ee325..8b9c74267f00 100644
+--- a/drivers/mmc/core/block.c
++++ b/drivers/mmc/core/block.c
+@@ -1480,7 +1480,8 @@ static void mmc_blk_data_prep(struct mmc_queue *mq, struct mmc_queue_req *mqrq,
+ 	 * Data tag is used only during writing meta data to speed
+ 	 * up write and any subsequent read of this meta data
+ 	 */
+-	do_data_tag = card->ext_csd.data_tag_unit_size &&
++	do_data_tag = !card->host->cmd23_count_only &&
++		      card->ext_csd.data_tag_unit_size &&
+ 		      (req->cmd_flags & REQ_META) &&
+ 		      (rq_data_dir(req) == WRITE) &&
+ 		      ((brq->data.blocks * brq->data.blksz) >=
+@@ -2521,7 +2522,7 @@ static struct mmc_blk_data *mmc_blk_alloc_req(struct mmc_card *card,
+ 	if (mmc_host_can_cmd23(card->host) && mmc_card_can_cmd23(card))
+ 		md->flags |= MMC_BLK_CMD23;
+ 
+-	if (md->flags & MMC_BLK_CMD23 &&
++	if (md->flags & MMC_BLK_CMD23 && !card->host->cmd23_count_only &&
+ 	    ((card->ext_csd.rel_param & EXT_CSD_WR_REL_PARAM_EN) ||
+ 	     card->ext_csd.rel_sectors)) {
+ 		md->flags |= MMC_BLK_REL_WR;
+diff --git a/drivers/mmc/core/mmc.c b/drivers/mmc/core/mmc.c
+index 05444ecf3909..cea4e3d12e2a 100644
+--- a/drivers/mmc/core/mmc.c
++++ b/drivers/mmc/core/mmc.c
+@@ -1551,6 +1551,50 @@ static int mmc_select_hs200(struct mmc_card *card)
+ 	return err;
+ }
+ 
++/*
++ * A bus timing that failed to come up is not tried again on this host: the
++ * next initialisation (mmc_rescan's next attempt, a reset or a resume) takes
++ * the next slower one, HS400ES -> HS200 -> HS/DDR52 -> HS. Some eMMC and host
++ * pairs fail the HS400ES switch with CRC errors at a cold boot and work at
++ * HS200; without this the card was given up after mmc_rescan's attempts, every
++ * one of them at HS400ES. The new card line ("new HS200 MMC card") tells which
++ * timing was taken in the end.
++ */
++static void mmc_timing_fallback(struct mmc_card *card, int err)
++{
++	struct mmc_host *host = card->host;
++	const char *failed, *next;
++
++	if (err == -ENOMEDIUM)
++		return;
++
++	if (card->mmc_avail_type & EXT_CSD_CARD_TYPE_HS400ES) {
++		host->caps2 &= ~(MMC_CAP2_HS400_ES | MMC_CAP2_HS400);
++		failed = "HS400ES";
++	} else if (card->mmc_avail_type & (EXT_CSD_CARD_TYPE_HS200 |
++					   EXT_CSD_CARD_TYPE_HS400)) {
++		host->caps2 &= ~(MMC_CAP2_HS200 | MMC_CAP2_HS400);
++		failed = "HS200";
++	} else if (card->mmc_avail_type & EXT_CSD_CARD_TYPE_DDR_52) {
++		host->caps &= ~MMC_CAP_DDR;
++		failed = "DDR52";
++	} else {
++		return;
++	}
++
++	if (host->caps2 & MMC_CAP2_HS200 &&
++	    card->ext_csd.raw_card_type & EXT_CSD_CARD_TYPE_HS200)
++		next = "HS200";
++	else if (host->caps & MMC_CAP_DDR &&
++		 card->ext_csd.raw_card_type & EXT_CSD_CARD_TYPE_DDR_52)
++		next = "HS/DDR52";
++	else
++		next = "HS";
++
++	pr_warn("%s: %s failed (%d), the next initialisation uses %s\n",
++		mmc_hostname(host), failed, err, next);
++}
++
+ /*
+  * Activate High Speed, HS200 or HS400ES mode if supported.
+  */
+@@ -1831,7 +1875,7 @@ static int mmc_init_card(struct mmc_host *host, u32 ocr,
+ 	 */
+ 	err = mmc_select_timing(card);
+ 	if (err)
+-		goto free_card;
++		goto timing_failed;
+ 
+ 	if (mmc_card_hs200(card)) {
+ 		host->doing_init_tune = 1;
+@@ -1843,12 +1887,12 @@ static int mmc_init_card(struct mmc_host *host, u32 ocr,
+ 		host->doing_init_tune = 0;
+ 
+ 		if (err)
+-			goto free_card;
++			goto timing_failed;
+ 	} else if (mmc_card_hs400es(card)) {
+ 		if (host->ops->execute_hs400_tuning) {
+ 			err = host->ops->execute_hs400_tuning(host, card);
+ 			if (err)
+-				goto free_card;
++				goto timing_failed;
+ 		}
+ 	} else {
+ 		/* Select the desired bus width optionally */
+@@ -1856,7 +1900,7 @@ static int mmc_init_card(struct mmc_host *host, u32 ocr,
+ 		if (err > 0 && mmc_card_hs(card)) {
+ 			err = mmc_select_hs_ddr(card);
+ 			if (err)
+-				goto free_card;
++				goto timing_failed;
+ 		}
+ 	}
+ 
+@@ -1963,6 +2007,8 @@ static int mmc_init_card(struct mmc_host *host, u32 ocr,
+ 
+ 	return 0;
+ 
++timing_failed:
++	mmc_timing_fallback(card, err);
+ free_card:
+ 	if (!oldcard)
+ 		mmc_remove_card(card);
+diff --git a/drivers/mmc/host/sdhci-sprd.c b/drivers/mmc/host/sdhci-sprd.c
+index 0c8f389fe584..cfdade0cdf39 100644
+--- a/drivers/mmc/host/sdhci-sprd.c
++++ b/drivers/mmc/host/sdhci-sprd.c
+@@ -11,6 +11,7 @@
+ #include <linux/iopoll.h>
+ #include <linux/mmc/host.h>
+ #include <linux/mmc/mmc.h>
++#include <linux/mmc/slot-gpio.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/pinctrl/consumer.h>
+@@ -30,7 +31,9 @@
+ #define  SDHCI_SPRD_DLL_EN		BIT(21)
+ #define  SDHCI_SPRD_DLL_SEARCH_MODE	BIT(16)
+ #define  SDHCI_SPRD_DLL_INIT_COUNT	0xc00
+-#define  SDHCI_SPRD_DLL_PHASE_INTERNAL	0x3
++/* 0x3 as mainline has it; the UMS9620's r11p3 block takes 0x2 */
++#define  SDHCI_SPRD_DLL_PHASE_INTERNAL	\
++	(of_machine_is_compatible("sprd,ums9620") ? 0x2 : 0x3)
+ 
+ #define SDHCI_SPRD_REG_32_DLL_DLY	0x204
+ 
+@@ -89,11 +92,24 @@ struct sdhci_sprd_host {
+ 	u32 base_rate;
+ 	int flags; /* backup of host attribute */
+ 	u32 phy_delay[MMC_TIMING_MMC_HS400 + 2];
++	bool fail_hs400es; /* test hook: this HS400ES selection fails */
+ };
+ 
++/*
++ * MU300 test hook for the core's bus timing fallback: the next N enhanced
++ * strobe (HS400ES) selections of the eMMC fail as some do at a cold boot, with
++ * a CRC error (-EILSEQ) on the CMD13 that checks the switch. Set on the kernel
++ * command line (sdhci_sprd.fail_hs400es=1) or written before the host is bound
++ * again. 0, the default, changes nothing.
++ */
++static unsigned int fail_hs400es;
++module_param(fail_hs400es, uint, 0644);
++MODULE_PARM_DESC(fail_hs400es, "test: fail the next N HS400ES selections with a CRC error");
++
+ enum sdhci_sprd_tuning_type {
+ 	SDHCI_SPRD_TUNING_SD_HS_CMD,
+ 	SDHCI_SPRD_TUNING_SD_HS_DATA,
++	SDHCI_SPRD_TUNING_SD_UHS,
+ };
+ 
+ struct sdhci_sprd_phy_cfg {
+@@ -130,7 +146,8 @@ static inline u32 sdhci_sprd_readl(struct sdhci_host *host, int reg)
+ 	if (unlikely(reg == SDHCI_MAX_CURRENT))
+ 		return SDHCI_SPRD_MAX_CUR;
+ 
+-	return readl_relaxed(host->ioaddr + reg);
++	/* MU300: ordered MMIO, as the generic SDHCI accessors (FINDINGS 93) */
++	return readl(host->ioaddr + reg);
+ }
+ 
+ static inline void sdhci_sprd_writel(struct sdhci_host *host, u32 val, int reg)
+@@ -142,7 +159,7 @@ static inline void sdhci_sprd_writel(struct sdhci_host *host, u32 val, int reg)
+ 	if (unlikely(reg == SDHCI_SIGNAL_ENABLE || reg == SDHCI_INT_ENABLE))
+ 		val = val & SDHCI_SPRD_INT_SIGNAL_MASK;
+ 
+-	writel_relaxed(val, host->ioaddr + reg);
++	writel(val, host->ioaddr + reg);
+ }
+ 
+ static inline void sdhci_sprd_writew(struct sdhci_host *host, u16 val, int reg)
+@@ -151,7 +168,7 @@ static inline void sdhci_sprd_writew(struct sdhci_host *host, u16 val, int reg)
+ 	if (unlikely(reg == SDHCI_BLOCK_COUNT))
+ 		return;
+ 
+-	writew_relaxed(val, host->ioaddr + reg);
++	writew(val, host->ioaddr + reg);
+ }
+ 
+ static inline void sdhci_sprd_writeb(struct sdhci_host *host, u8 val, int reg)
+@@ -169,7 +186,7 @@ static inline void sdhci_sprd_writeb(struct sdhci_host *host, u8 val, int reg)
+ 			val |= SDHCI_HW_RESET_CARD;
+ 	}
+ 
+-	writeb_relaxed(val, host->ioaddr + reg);
++	writeb(val, host->ioaddr + reg);
+ }
+ 
+ static inline void sdhci_sprd_sd_clk_off(struct sdhci_host *host)
+@@ -426,15 +443,14 @@ static void sdhci_sprd_set_power(struct sdhci_host *host, unsigned char mode,
+ 
+ 	switch (mode) {
+ 	case MMC_POWER_OFF:
+-		mmc_regulator_set_ocr(host->mmc, mmc->supply.vmmc, 0);
+-
+ 		mmc_regulator_disable_vqmmc(mmc);
+-		break;
+-	case MMC_POWER_ON:
+-		mmc_regulator_enable_vqmmc(mmc);
++		mmc_regulator_set_ocr(host->mmc, mmc->supply.vmmc, 0);
+ 		break;
+ 	case MMC_POWER_UP:
++	case MMC_POWER_ON:
+ 		mmc_regulator_set_ocr(host->mmc, mmc->supply.vmmc, vdd);
++		usleep_range(200, 250);
++		mmc_regulator_enable_vqmmc(mmc);
+ 		break;
+ 	}
+ }
+@@ -478,6 +494,16 @@ static void sdhci_sprd_check_auto_cmd23(struct mmc_host *mmc,
+ 
+ static void sdhci_sprd_request(struct mmc_host *mmc, struct mmc_request *mrq)
+ {
++	struct sdhci_sprd_host *sprd_host = TO_SPRD_HOST(mmc_priv(mmc));
++
++	/* the test hook: only while a new card is set up at HS400ES */
++	if (unlikely(sprd_host->fail_hs400es) && mmc->ios.enhanced_strobe &&
++	    !mmc->card && mrq->cmd->opcode == MMC_SEND_STATUS) {
++		mrq->cmd->error = -EILSEQ;
++		mmc_request_done(mmc, mrq);
++		return;
++	}
++
+ 	sdhci_sprd_check_auto_cmd23(mmc, mrq);
+ 
+ 	sdhci_request(mmc, mrq);
+@@ -553,6 +579,13 @@ static void sdhci_sprd_hs400_enhanced_strobe(struct mmc_host *mmc,
+ 	if (!ios->enhanced_strobe)
+ 		return;
+ 
++	sprd_host->fail_hs400es = fail_hs400es > 0;
++	if (sprd_host->fail_hs400es) {
++		fail_hs400es--;
++		pr_warn("%s: test: this HS400ES selection fails (sdhci_sprd.fail_hs400es)\n",
++			mmc_hostname(mmc));
++	}
++
+ 	sdhci_sprd_sd_clk_off(host);
+ 
+ 	/* Set HS400 enhanced strobe mode */
+@@ -568,9 +601,15 @@ static void sdhci_sprd_hs400_enhanced_strobe(struct mmc_host *mmc,
+ 		     SDHCI_SPRD_REG_32_DLL_DLY);
+ }
+ 
+-static int mmc_send_tuning_cmd(struct mmc_card *card)
++static int mmc_send_tuning_cmd(struct mmc_host *mmc)
+ {
+-	return mmc_send_status(card, NULL);
++	struct mmc_command cmd = {};
++
++	cmd.opcode = MMC_SET_BLOCKLEN;
++	cmd.arg = 512;
++	cmd.flags = MMC_RSP_SPI_R1 | MMC_RSP_R1 | MMC_CMD_AC;
++
++	return mmc_wait_for_cmd(mmc, &cmd, 1);
+ }
+ 
+ static int mmc_send_tuning_data(struct mmc_card *card)
+@@ -606,12 +645,12 @@ static int sdhci_sprd_get_best_clk_sample(struct mmc_host *mmc, u8 *value)
+ 			if (range_length < count) {
+ 				range_length = count;
+ 				range_end = i - 1;
+-				count = 0;
+ 			}
++			count = 0;
+ 		}
+ 	}
+ 
+-	if (!count)
++	if (!count && !range_length)
+ 		return -EIO;
+ 
+ 	if (count > range_length) {
+@@ -625,7 +664,7 @@ static int sdhci_sprd_get_best_clk_sample(struct mmc_host *mmc, u8 *value)
+ }
+ 
+ static int sdhci_sprd_tuning(struct mmc_host *mmc, struct mmc_card *card,
+-			enum sdhci_sprd_tuning_type type)
++			     enum sdhci_sprd_tuning_type type, u32 opcode)
+ {
+ 	struct sdhci_host *host = mmc_priv(mmc);
+ 	struct sdhci_sprd_host *sprd_host = TO_SPRD_HOST(host);
+@@ -642,17 +681,22 @@ static int sdhci_sprd_tuning(struct mmc_host *mmc, struct mmc_card *card,
+ 
+ 	sdhci_reset(host, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+ 
+-	dll_cfg = sdhci_readl(host, SDHCI_SPRD_REG_32_DLL_CFG);
+-	dll_cfg &= ~SDHCI_SPRD_CPST_EN;
+-	sdhci_writel(host, dll_cfg, SDHCI_SPRD_REG_32_DLL_CFG);
++	if (type != SDHCI_SPRD_TUNING_SD_UHS) {
++		dll_cfg = sdhci_readl(host, SDHCI_SPRD_REG_32_DLL_CFG);
++		dll_cfg &= ~SDHCI_SPRD_CPST_EN;
++		sdhci_writel(host, dll_cfg, SDHCI_SPRD_REG_32_DLL_CFG);
++	}
+ 
+ 	dll_dly = p[mmc->ios.timing];
+ 
+ 	for (i = 0; i <= SDHCI_SPRD_MAX_RANGE; i++) {
+-		if (type == SDHCI_SPRD_TUNING_SD_HS_CMD) {
++		if (type == SDHCI_SPRD_TUNING_SD_HS_CMD ||
++		    type == SDHCI_SPRD_TUNING_SD_UHS) {
+ 			dll_dly &= ~SDHCI_SPRD_CMD_DLY_MASK;
+ 			dll_dly |= ((i << 8) & SDHCI_SPRD_CMD_DLY_MASK);
+-		} else {
++		}
++		if (type == SDHCI_SPRD_TUNING_SD_HS_DATA ||
++		    type == SDHCI_SPRD_TUNING_SD_UHS) {
+ 			dll_dly &= ~SDHCI_SPRD_POSRD_DLY_MASK;
+ 			dll_dly |= ((i << 16) & SDHCI_SPRD_POSRD_DLY_MASK);
+ 		}
+@@ -660,9 +704,11 @@ static int sdhci_sprd_tuning(struct mmc_host *mmc, struct mmc_card *card,
+ 		sdhci_writel(host, dll_dly, SDHCI_SPRD_REG_32_DLL_DLY);
+ 
+ 		if (type == SDHCI_SPRD_TUNING_SD_HS_CMD)
+-			value[i] = !mmc_send_tuning_cmd(card);
+-		else
++			value[i] = !mmc_send_tuning_cmd(mmc);
++		else if (type == SDHCI_SPRD_TUNING_SD_HS_DATA)
+ 			value[i] = !mmc_send_tuning_data(card);
++		else
++			value[i] = !mmc_send_tuning(mmc, opcode, NULL);
+ 	}
+ 
+ 	best_clk_sample = sdhci_sprd_get_best_clk_sample(mmc, value);
+@@ -672,10 +718,13 @@ static int sdhci_sprd_tuning(struct mmc_host *mmc, struct mmc_card *card,
+ 		goto out;
+ 	}
+ 
+-	if (type == SDHCI_SPRD_TUNING_SD_HS_CMD) {
++	if (type == SDHCI_SPRD_TUNING_SD_HS_CMD ||
++	    type == SDHCI_SPRD_TUNING_SD_UHS) {
+ 		p[mmc->ios.timing] &= ~SDHCI_SPRD_CMD_DLY_MASK;
+ 		p[mmc->ios.timing] |= ((best_clk_sample << 8) & SDHCI_SPRD_CMD_DLY_MASK);
+-	} else {
++	}
++	if (type == SDHCI_SPRD_TUNING_SD_HS_DATA ||
++	    type == SDHCI_SPRD_TUNING_SD_UHS) {
+ 		p[mmc->ios.timing] &= ~(SDHCI_SPRD_POSRD_DLY_MASK);
+ 		p[mmc->ios.timing] |= ((best_clk_sample << 16) & SDHCI_SPRD_POSRD_DLY_MASK);
+ 	}
+@@ -693,12 +742,17 @@ static int sdhci_sprd_tuning(struct mmc_host *mmc, struct mmc_card *card,
+ 
+ static int sdhci_sprd_prepare_sd_hs_cmd_tuning(struct mmc_host *mmc, struct mmc_card *card)
+ {
+-	return sdhci_sprd_tuning(mmc, card, SDHCI_SPRD_TUNING_SD_HS_CMD);
++	return sdhci_sprd_tuning(mmc, card, SDHCI_SPRD_TUNING_SD_HS_CMD, 0);
+ }
+ 
+ static int sdhci_sprd_execute_sd_hs_data_tuning(struct mmc_host *mmc, struct mmc_card *card)
+ {
+-	return sdhci_sprd_tuning(mmc, card, SDHCI_SPRD_TUNING_SD_HS_DATA);
++	return sdhci_sprd_tuning(mmc, card, SDHCI_SPRD_TUNING_SD_HS_DATA, 0);
++}
++
++static int sdhci_sprd_execute_tuning(struct mmc_host *mmc, u32 opcode)
++{
++	return sdhci_sprd_tuning(mmc, NULL, SDHCI_SPRD_TUNING_SD_UHS, opcode);
+ }
+ 
+ static void sdhci_sprd_phy_param_parse(struct sdhci_sprd_host *sprd_host,
+@@ -728,6 +782,42 @@ static const struct sdhci_pltfm_data sdhci_sprd_pdata = {
+ 	.ops = &sdhci_sprd_ops,
+ };
+ 
++/* MU300: the eMMC is mmc0, the card slot mmc1: see sdhci_sprd_probe() */
++static bool sdhci_sprd_emmc_added;
++
++static bool sdhci_sprd_emmc_pending(struct device_node *self)
++{
++	struct device_node *np;
++
++	if (READ_ONCE(sdhci_sprd_emmc_added))
++		return false;
++	for_each_compatible_node(np, NULL, "sprd,sdhci-r11") {
++		if (np != self && of_device_is_available(np) &&
++		    of_property_read_bool(np, "non-removable")) {
++			of_node_put(np);
++			return true;
++		}
++	}
++	return false;
++}
++
++/*
++ * MU300: the ZTE V50's eMMC host is never runtime-suspended. On a V50 under mainline, ext4 found directory entries
++ * of deleted inodes after reboots, again after an fsck; with its host kept awake from probe on (before the first
++ * autosuspend) the data survived a reboot (kano, 2026-10-14; FINDINGS 95). The V50 is told by its AW9523B LED
++ * controller, which no F50's or U30 Air's device tree has: on those nothing changes. It has no battery to save.
++ */
++static bool sdhci_sprd_keep_awake(struct sdhci_host *host)
++{
++	struct device_node *np;
++
++	if (mmc_card_is_removable(host->mmc))
++		return false;
++	np = of_find_compatible_node(NULL, NULL, "awinic,aw9523b");
++	of_node_put(np);
++	return np;
++}
++
+ static int sdhci_sprd_probe(struct platform_device *pdev)
+ {
+ 	struct sdhci_host *host;
+@@ -735,6 +825,17 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
+ 	struct mmc_hsq *hsq;
+ 	struct clk *clk;
+ 	int ret = 0;
++	/* MU300: only the eMMC and the card slot, on the boards that name their hosts (the UMS9620's) */
++	if (of_property_present(pdev->dev.of_node, "sprd,name") &&
++	    !of_property_read_bool(pdev->dev.of_node, "non-removable") &&
++	    of_property_match_string(pdev->dev.of_node, "sprd,name", "sdio_sd") < 0 &&
++	    of_property_match_string(pdev->dev.of_node, "sprd,name", "sdio_wifi") < 0)
++		return -ENODEV;
++	/* MU300: the card slot waits for the eMMC's host. If that never binds, the card slot stays deferred:
++	 * no SD root without a working eMMC host. */
++	if (!of_property_read_bool(pdev->dev.of_node, "non-removable") &&
++	    sdhci_sprd_emmc_pending(pdev->dev.of_node))
++		return -EPROBE_DEFER;
+ 
+ 	host = sdhci_pltfm_init(pdev, &sdhci_sprd_pdata, sizeof(*sprd_host));
+ 	if (IS_ERR(host))
+@@ -749,6 +850,8 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
+ 		sdhci_sprd_prepare_sd_hs_cmd_tuning;
+ 	host->mmc_host_ops.execute_sd_hs_tuning =
+ 		sdhci_sprd_execute_sd_hs_data_tuning;
++	host->mmc_host_ops.execute_tuning =
++		sdhci_sprd_execute_tuning;
+ 
+ 	/*
+ 	 * We can not use the standard ops to change and detect the voltage
+@@ -763,6 +866,16 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
+ 		MMC_CAP_WAIT_WHILE_BUSY;
+ 
+ 	ret = mmc_of_parse(host->mmc);
++	if (ret == -EPROBE_DEFER &&
++	    of_property_match_string(pdev->dev.of_node, "sprd,name", "sdio_sd") >= 0) {
++		struct property *cd = of_find_property(pdev->dev.of_node, "cd-gpios", NULL);
++
++		if (cd && !of_remove_property(pdev->dev.of_node, cd)) {
++			dev_warn(&pdev->dev, "MU300: CD GPIO deferred, polling the card slot\n");
++			ret = mmc_of_parse(host->mmc);
++			host->mmc->caps |= MMC_CAP_NEEDS_POLL;
++		}
++	}
+ 	if (ret)
+ 		return ret;
+ 
+@@ -827,6 +940,10 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
+ 	pm_runtime_set_autosuspend_delay(&pdev->dev, 50);
+ 	pm_runtime_use_autosuspend(&pdev->dev);
+ 	pm_suspend_ignore_children(&pdev->dev, 1);
++	if (sdhci_sprd_keep_awake(host)) {
++		pm_runtime_forbid(&pdev->dev);
++		dev_info(&pdev->dev, "MU300: ZTE V50, eMMC host kept awake\n");
++	}
+ 
+ 	sdhci_enable_v4_mode(host);
+ 
+@@ -849,6 +966,17 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
+ 
+ 	sprd_host->flags = host->flags;
+ 
++	/*
++	 * A CMD23 with more than a block count (reliable write, data tag)
++	 * cannot be an Auto-CMD23 here, see sdhci_sprd_check_auto_cmd23(),
++	 * and sent as a command of its own it is followed by a write that
++	 * stores another request's data: seen on the T618's eMMC as ext4
++	 * metadata holding the block written just before it. Have the core
++	 * not ask for either.
++	 */
++	if (host->version >= SDHCI_SPEC_410)
++		host->mmc->cmd23_count_only = true;
++
+ 	hsq = devm_kzalloc(&pdev->dev, sizeof(*hsq), GFP_KERNEL);
+ 	if (!hsq) {
+ 		ret = -ENOMEM;
+@@ -862,6 +990,8 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
+ 	ret = __sdhci_add_host(host);
+ 	if (ret)
+ 		goto err_cleanup_host;
++	if (of_property_read_bool(pdev->dev.of_node, "non-removable"))
++		WRITE_ONCE(sdhci_sprd_emmc_added, true);
+ 
+ 	pm_runtime_put_autosuspend(&pdev->dev);
+ 
+@@ -871,6 +1001,8 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
+ 	sdhci_cleanup_host(host);
+ 
+ pm_runtime_disable:
++	if (sdhci_sprd_keep_awake(host))
++		pm_runtime_allow(&pdev->dev);
+ 	pm_runtime_put_noidle(&pdev->dev);
+ 	pm_runtime_disable(&pdev->dev);
+ 	pm_runtime_set_suspended(&pdev->dev);
+diff --git a/drivers/ufs/host/ufs-sprd.c b/drivers/ufs/host/ufs-sprd.c
+index a5e8c591bead..f3b21bf0780a 100644
+--- a/drivers/ufs/host/ufs-sprd.c
++++ b/drivers/ufs/host/ufs-sprd.c
+@@ -149,10 +149,8 @@ static int ufs_sprd_common_init(struct ufs_hba *hba)
+ 	host->hba = hba;
+ 	ufshcd_set_variant(hba, host);
+ 
+-	hba->caps |= UFSHCD_CAP_CLK_GATING |
+-		UFSHCD_CAP_CRYPTO |
+-		UFSHCD_CAP_WB_EN;
+-	hba->quirks |= UFSHCD_QUIRK_DELAY_BEFORE_DME_CMDS;
++	hba->caps |= host->priv->caps;
++	hba->quirks |= host->priv->quirks;
+ 
+ 	ret = ufs_sprd_parse_dt(dev, hba, host);
+ 
+@@ -383,6 +381,11 @@ static void sprd_ufs_n6_h8_notify(struct ufs_hba *hba,
+ }
+ 
+ static struct ufs_sprd_priv n6_ufs = {
++	.caps = UFSHCD_CAP_CLK_GATING |
++		UFSHCD_CAP_CRYPTO |
++		UFSHCD_CAP_WB_EN,
++	.quirks = UFSHCD_QUIRK_DELAY_BEFORE_DME_CMDS,
++
+ 	.rci[SPRD_UFSHCI_SOFT_RST] = { .name = "controller", },
+ 	.rci[SPRD_UFS_DEV_RST] = { .name = "device", },
+ 
+@@ -402,8 +405,221 @@ static struct ufs_sprd_priv n6_ufs = {
+ 	},
+ };
+ 
++static struct ufs_sprd_priv n6_ufs_vendor = {
++	.rci[SPRD_UFSHCI_SOFT_RST] = { .name = "ufs_soft_rst", },
++	.rci[SPRD_UFS_DEV_RST] = { .name = "ufsdev_soft_rst", },
++
++	.sysci[SPRD_UFS_ANLG] = { .name = "phy_sram_init_done", },
++	.sysci[SPRD_UFS_AON_APB] = { .name = "ufsdev_refclk_en", },
++
++	.vregi[SPRD_UFS_VDD_MPHY] = { .name = "vdd-mphy", },
++
++	.ufs_hba_sprd_vops = {
++		.name = "sprd,ums9620-ufs-vendor",
++		.init = ufs_sprd_n6_init,
++		.hce_enable_notify = sprd_ufs_n6_hce_enable_notify,
++		.pwr_change_notify = sprd_ufs_pwr_change_notify,
++		.hibern8_notify = sprd_ufs_n6_h8_notify,
++		.device_reset = ufs_sprd_n6_device_reset,
++		.suspend = ufs_sprd_suspend,
++	},
++};
++
++static void ufs_sprd_l6_host_reset(struct ufs_hba *hba)
++{
++	struct ufs_sprd_priv *priv = ufs_sprd_get_priv_data(hba);
++
++	dev_info(hba->dev, "ufs host reset!\n");
++
++	reset_control_assert(priv->rci[SPRD_UFS_GLB_RST].rc);
++	usleep_range(1000, 1100);
++	reset_control_deassert(priv->rci[SPRD_UFS_GLB_RST].rc);
++
++	ufs_sprd_regmap_update(priv, SPRD_UFS_AP_AHB, AP_AHB_MPHY_CB_CHANNEL_0,
++			       AP_AHB_CB_RESET | AP_AHB_CB_CFGCLK,
++			       AP_AHB_CB_RESET | AP_AHB_CB_CFGCLK);
++
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_2T2R_APB_REG1,
++			       MPHY_2T2R_APB_RESETN, 0);
++	usleep_range(1000, 1100);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_2T2R_APB_REG1,
++			       MPHY_2T2R_APB_RESETN, MPHY_2T2R_APB_RESETN);
++
++	/* initialize phy */
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG7_LANE0,
++			       MPHY_CDR_MONITOR_BYPASS_MASK,
++			       MPHY_CDR_MONITOR_BYPASS_ENABLE);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG7_LANE1,
++			       MPHY_CDR_MONITOR_BYPASS_MASK,
++			       MPHY_CDR_MONITOR_BYPASS_ENABLE);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG20_LANE0,
++			       MPHY_RXOFFSETCALDONEOVR_MASK,
++			       MPHY_RXOFFSETCALDONEOVR_ENABLE);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG20_LANE0,
++			       MPHY_RXOFFOVRVAL_MASK,
++			       MPHY_RXOFFOVRVAL_ENABLE);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG49_LANE0,
++			       MPHY_RXCFGG1_MASK,
++			       MPHY_RXCFGG1_VAL);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG49_LANE1,
++			       MPHY_RXCFGG1_MASK,
++			       MPHY_RXCFGG1_VAL);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG51_LANE0,
++			       MPHY_RXCFGG3_MASK,
++			       MPHY_RXCFGG3_VAL);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG51_LANE1,
++			       MPHY_RXCFGG3_MASK,
++			       MPHY_RXCFGG3_VAL);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_LANE0_FIFO,
++			       MPHY_FIFO_ENABLE_MASK,
++			       MPHY_FIFO_ENABLE_MASK);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_LANE1_FIFO,
++			       MPHY_FIFO_ENABLE_MASK,
++			       MPHY_FIFO_ENABLE_MASK);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_TACTIVATE_TIME_LANE0,
++			       MPHY_TACTIVATE_TIME_200US,
++			       MPHY_TACTIVATE_TIME_200US);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG60_LANE0,
++			       MPHY_RX_STEP4_CYCLE_G3_MASK,
++			       MPHY_RX_STEP4_CYCLE_G3_VAL);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG60_LANE1,
++			       MPHY_RX_STEP4_CYCLE_G3_MASK,
++			       MPHY_RX_STEP4_CYCLE_G3_VAL);
++
++	ufs_sprd_regmap_update(priv, SPRD_UFS_AP_AHB, AP_AHB_MPHY_CB_CHANNEL_0,
++			       AP_AHB_CB_RESET | AP_AHB_CB_CFGCLK | AP_AHB_CB_REFCLKON,
++			       AP_AHB_CB_REFCLKON);
++
++	ufs_sprd_regmap_update(priv, SPRD_UFS_AP_AHB, AP_AHB_UFS_LP_CTRL_1,
++
++			       AP_AHB_UFS_FORCE_LP_RESET_N |
++			       AP_AHB_UFS_FORCE_LP_ISOL_EN |
++			       AP_AHB_UFS_FORCE_LP_PWR_READY |
++			       AP_AHB_UFS_SEL_LP_ISOL_EN |
++			       AP_AHB_UFS_SEL_LP_RESET_N |
++			       AP_AHB_UFS_SEL_LP_PWR_READY,
++
++			       /* disable ISOL_EN and enable others */
++			       AP_AHB_UFS_FORCE_LP_RESET_N |
++			       AP_AHB_UFS_FORCE_LP_PWR_READY |
++			       AP_AHB_UFS_SEL_LP_ISOL_EN |
++			       AP_AHB_UFS_SEL_LP_RESET_N |
++			       AP_AHB_UFS_SEL_LP_PWR_READY);
++
++
++	reset_control_assert(priv->rci[SPRD_UFSHCI_SOFT_RST].rc);
++	usleep_range(1000, 1100);
++	reset_control_deassert(priv->rci[SPRD_UFSHCI_SOFT_RST].rc);
++
++	ufs_sprd_regmap_update(priv, SPRD_UFS_AP_AHB, AP_AHB_UFS_CONTROLLER,
++			       AP_AHB_IES_EN,
++			       AP_AHB_IES_EN);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_AP_AHB, AP_AHB_UFS_CLK_CTRL,
++			       AP_AHB_CG_PCLKREQ_SW,
++			       AP_AHB_CG_PCLKREQ_SW);
++
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_ANR_MPHY_CTRL2,
++			       MPHY_ANR_MPHY_CTRL2_REFCLKON_MASK,
++			       MPHY_ANR_MPHY_CTRL2_REFCLKON_VAL);
++	usleep_range(1, 2);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_REG_SEL_CFG_0,
++			       MPHY_REG_SEL_CFG_0_REFCLKON_MASK,
++			       MPHY_REG_SEL_CFG_0_REFCLKON_VAL);
++	usleep_range(1, 2);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG14_LANE0,
++			       MPHY_APB_REFCLK_AUTOH8_EN_MASK,
++			       MPHY_APB_REFCLK_AUTOH8_EN_VAL);
++	usleep_range(1, 2);
++
++	/* FIXME: this should only be done for certaion SoC revisions */
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG18_LANE0,
++			       MPHY_APB_PLLTIMER_MASK,
++			       MPHY_APB_PLLTIMER_VAL);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG19_LANE0,
++			       MPHY_APB_HSTXSCLKINV1_MASK,
++			       MPHY_APB_HSTXSCLKINV1_VAL);
++
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG32_LANE0,
++			       MPHY_APB_RX_CFGRXBIASLSENVAL_MASK,
++			       MPHY_APB_RX_CFGRXBIASLSENVAL_MASK);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG32_LANE0,
++			       MPHY_APB_RX_CFGRXBIASLSENOVR_MASK,
++			       MPHY_APB_RX_CFGRXBIASLSENOVR_MASK);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG1_LANE0,
++			       MPHY_APB_OVR_REG_LS_LDO_STABLE_MASK,
++			       MPHY_APB_OVR_REG_LS_LDO_STABLE_MASK);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG17_LANE0,
++			       MPHY_APB_REG_LS_LDO_STABLE_MASK,
++			       MPHY_APB_REG_LS_LDO_STABLE_MASK);
++
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG32_LANE1,
++			       MPHY_APB_RX_CFGRXBIASLSENVAL_MASK,
++			       MPHY_APB_RX_CFGRXBIASLSENVAL_MASK);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG32_LANE1,
++			       MPHY_APB_RX_CFGRXBIASLSENOVR_MASK,
++			       MPHY_APB_RX_CFGRXBIASLSENOVR_MASK);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG1_LANE1,
++			       MPHY_APB_OVR_REG_LS_LDO_STABLE_MASK,
++			       MPHY_APB_OVR_REG_LS_LDO_STABLE_MASK);
++	ufs_sprd_regmap_update(priv, SPRD_UFS_ANLG, MPHY_DIG_CFG17_LANE1,
++			       MPHY_APB_REG_LS_LDO_STABLE_MASK,
++			       MPHY_APB_REG_LS_LDO_STABLE_MASK);
++}
++
++static int ufs_sprd_l6_init(struct ufs_hba *hba)
++{
++	int ret = 0;
++
++	ret = ufs_sprd_common_init(hba);
++	if (ret != 0)
++		return ret;
++
++	hba->rpm_lvl = UFS_PM_LVL_1;
++	hba->spm_lvl = UFS_PM_LVL_5;
++
++	return 0;
++}
++
++static int sprd_ufs_l6_hce_enable_notify(struct ufs_hba *hba,
++					 enum ufs_notify_change_status status)
++{
++	if (status == PRE_CHANGE) {
++		ufs_sprd_l6_host_reset(hba);
++	}
++
++	if (status == POST_CHANGE) {
++		ufshcd_writel(hba, UFS_HCLKDIV_DEFAULT_VALUE, UFS_REG_HCLKDIV);
++		ufs_sprd_get_unipro_ver(hba);
++	}
++
++	return 0;
++}
++
++static struct ufs_sprd_priv l6_ufs = {
++	.caps = UFSHCD_CAP_CLK_GATING |
++		UFSHCD_CAP_WB_EN,
++	.quirks = UFSHCD_QUIRK_DELAY_BEFORE_DME_CMDS |
++		  UFSHCD_QUIRK_BROKEN_AUTO_HIBERN8,
++
++	.rci[SPRD_UFSHCI_SOFT_RST] = { .name = "controller", },
++	.rci[SPRD_UFS_GLB_RST] = { .name = "global", },
++
++	.sysci[SPRD_UFS_ANLG] = { .name = "sprd,ufs-anlg-syscon", },
++	.sysci[SPRD_UFS_AP_AHB] = { .name = "sprd,ufs-ap-ahb-syscon", },
++
++	.ufs_hba_sprd_vops = {
++		.name = "sprd,ums9230-ufs",
++		.init = ufs_sprd_l6_init,
++		.hce_enable_notify = sprd_ufs_l6_hce_enable_notify,
++		.pwr_change_notify = sprd_ufs_pwr_change_notify,
++		.suspend = ufs_sprd_suspend,
++	},
++};
++
+ static const struct of_device_id __maybe_unused ufs_sprd_of_match[] = {
+-	{ .compatible = "sprd,ums9620-ufs", .data = &n6_ufs.ufs_hba_sprd_vops},
++	{ .compatible = "sprd,ums9230-ufs", .data = &l6_ufs.ufs_hba_sprd_vops },
++	{ .compatible = "sprd,ums9620-ufs", .data = &n6_ufs.ufs_hba_sprd_vops },
++	{ .compatible = "sprd,ufshc", .data = &n6_ufs_vendor.ufs_hba_sprd_vops },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, ufs_sprd_of_match);
+diff --git a/drivers/ufs/host/ufs-sprd.h b/drivers/ufs/host/ufs-sprd.h
+index 26ad5c3af4c1..bd501f3bf48d 100644
+--- a/drivers/ufs/host/ufs-sprd.h
++++ b/drivers/ufs/host/ufs-sprd.h
+@@ -9,6 +9,9 @@
+ #ifndef _UFS_SPRD_H_
+ #define _UFS_SPRD_H_
+ 
++#define UFS_REG_HCLKDIV			0xFC
++#define UFS_HCLKDIV_DEFAULT_VALUE	0x100
++
+ /* Vendor specific attributes */
+ #define RXSQCONTROL	0x8009
+ #define CBRATESEL	0x8114
+@@ -21,6 +24,112 @@
+ #define CBREFCLKCTRL2	0x8132
+ #define VS_MPHYDISABLE	0xD0C1
+ 
++/* UMS9230 specific registers */
++#define AP_AHB_UFS_LP_CTRL_1		0x3104
++#define AP_AHB_UFS_SEL_LP_RESET_N	BIT(24)
++#define AP_AHB_UFS_FORCE_LP_RESET_N	BIT(25)
++#define AP_AHB_UFS_SEL_LP_ISOL_EN	BIT(26)
++#define AP_AHB_UFS_FORCE_LP_ISOL_EN	BIT(27)
++#define AP_AHB_UFS_SEL_LP_PWR_READY	BIT(28)
++#define AP_AHB_UFS_FORCE_LP_PWR_READY	BIT(29)
++
++#define AP_AHB_UFS_CONTROLLER		0x3108
++#define AP_AHB_IES_EN			BIT(0)
++
++#define AP_AHB_MPHY_CB_CHANNEL_0	0x311C
++#define AP_AHB_CB_REFCLKON		BIT(0)
++#define AP_AHB_CB_CFGCLK		BIT(1)
++#define AP_AHB_CB_RESET			BIT(2)
++
++#define AP_AHB_UFS_CLK_CTRL		0x3124
++#define AP_AHB_CG_PCLKREQ_SW		BIT(0)
++#define AP_AHB_CG_CFGCLK_SW		BIT(6)
++
++#define MPHY_2T2R_APB_REG1		0x68
++#define MPHY_2T2R_APB_RESETN		BIT(3)
++
++#define MPHY_LANE0_FIFO			0xC08C
++#define MPHY_LANE1_FIFO			0xC88C
++#define MPHY_FIFO_ENABLE_MASK		BIT(15)
++
++#define MPHY_TACTIVATE_TIME_LANE0	0xC088
++#define MPHY_TACTIVATE_TIME_LANE1	0xC888
++#define MPHY_TACTIVATE_TIME_200US	BIT(17)
++
++#define MPHY_DIG_CFG7_LANE0		0xC01C
++#define MPHY_DIG_CFG7_LANE1		0xC81C
++#define MPHY_CDR_MONITOR_BYPASS_MASK	GENMASK(24, 24)
++#define MPHY_CDR_MONITOR_BYPASS_ENABLE	BIT(24)
++
++#define MPHY_DIG_CFG20_LANE0		0xC050
++#define MPHY_RXOFFSETCALDONEOVR_MASK	GENMASK(5, 4)
++#define MPHY_RXOFFSETCALDONEOVR_ENABLE	(BIT(5) | BIT(4))
++#define MPHY_RXOFFOVRVAL_MASK		GENMASK(11, 10)
++#define MPHY_RXOFFOVRVAL_ENABLE		(BIT(11) | BIT(10))
++
++#define MPHY_DIG_CFG49_LANE0		0xC0C4
++#define MPHY_DIG_CFG49_LANE1		0xC8C4
++#define MPHY_RXCFGG1_MASK		GENMASK(23, 0)
++#define MPHY_RXCFGG1_VAL		0x0C0C0C
++
++#define MPHY_DIG_CFG51_LANE0		0xC0CC
++#define MPHY_DIG_CFG51_LANE1		0xC8CC
++#define MPHY_RXCFGG3_MASK		GENMASK(23, 0)
++#define MPHY_RXCFGG3_VAL		0x0D0D0D
++
++#define MPHY_DIG_CFG72_LANE0		0xC120
++#define MPHY_DIG_CFG72_LANE1		0xC920
++#define MPHY_RXHSG3SYNCCAP_MASK		GENMASK(15, 8)
++#define MPHY_RXHSG3SYNCCAP_VAL		(0x4B << 8)
++
++#define MPHY_DIG_CFG60_LANE0		0xC0F0
++#define MPHY_DIG_CFG60_LANE1		0xC8F0
++#define MPHY_RX_STEP4_CYCLE_G3_MASK	GENMASK(31, 16)
++#define MPHY_RX_STEP4_CYCLE_G3_VAL	BIT(23)
++
++#define MPHY_DIG_CFG14_LANE0		0xC038
++#define MPHY_APB_REFCLK_AUTOH8_EN_MASK	GENMASK(24, 24)
++#define MPHY_APB_REFCLK_AUTOH8_EN_VAL	(0<<24)
++
++#define MPHY_REG_SEL_CFG_0			0xF0
++#define MPHY_REG_SEL_CFG_0_REFCLKON_MASK	GENMASK(18, 18)
++#define MPHY_REG_SEL_CFG_0_REFCLKON_VAL		BIT(18)
++
++#define MPHY_ANR_MPHY_CTRL2			0x40
++#define MPHY_ANR_MPHY_CTRL2_REFCLKON_MASK	GENMASK(8, 8)
++#define MPHY_ANR_MPHY_CTRL2_REFCLKON_VAL	BIT(8)
++
++#define MPHY_DIG_CFG18_LANE0		(0xC048)
++#define MPHY_APB_PLLTIMER_MASK		GENMASK(23, 16)
++#define MPHY_APB_PLLTIMER_VAL		(0xD8 << 16)
++
++#define MPHY_DIG_CFG19_LANE0		(0xc04c)
++#define MPHY_APB_HSTXSCLKINV1_MASK	BIT(13)
++#define MPHY_APB_HSTXSCLKINV1_VAL	BIT(13)
++
++#define MPHY_DIG_CFG1_LANE0		0xC004
++#define MPHY_DIG_CFG17_LANE0		0xC044
++#define MPHY_DIG_CFG32_LANE0		0xC080
++
++#define MPHY_DIG_CFG1_LANE1		0xC804
++#define MPHY_DIG_CFG17_LANE1		0xC844
++#define MPHY_DIG_CFG32_LANE1		0xC880
++
++#define MPHY_APB_RX_CFGRXBIASLSENVAL_MASK	BIT(5)
++#define MPHY_APB_RX_CFGRXBIASLSENOVR_MASK	BIT(21)
++#define MPHY_APB_OVR_REG_LS_LDO_STABLE_MASK	BIT(28)
++#define MPHY_APB_REG_LS_LDO_STABLE_MASK		BIT(17)
++
++#define MPHY_DIG_CFG62_LANE0		0xC0F8
++#define MPHY_DIG_CFG66_LANE0		0xC108
++#define MPHY_DIG_CFG15_LANE0		0xC03C
++
++#define MPHY_APB_REG_DCO_CTRLBIT	GENMASK(7, 0)
++#define MPHY_APB_REG_DCO_VALUE		0x2C
++#define MPHY_APB_OVR_REG_DCO_CTRLBIT	GENMASK(16, 16)
++#define MPHY_APB_OVR_REG_DCO_VALUE	BIT(16)
++
++/* UMS9620 specific registers */
+ #define APB_UFSDEV_REG		0xCE8
+ #define APB_UFSDEV_REFCLK_EN	0x2
+ #define APB_USB31PLL_CTRL	0xCFC
+@@ -35,6 +144,7 @@
+ enum SPRD_UFS_RST_INDEX {
+ 	SPRD_UFSHCI_SOFT_RST,
+ 	SPRD_UFS_DEV_RST,
++	SPRD_UFS_GLB_RST,
+ 
+ 	SPRD_UFS_RST_MAX
+ };
+@@ -42,6 +152,7 @@ enum SPRD_UFS_RST_INDEX {
+ enum SPRD_UFS_SYSCON_INDEX {
+ 	SPRD_UFS_ANLG,
+ 	SPRD_UFS_AON_APB,
++	SPRD_UFS_AP_AHB,
+ 
+ 	SPRD_UFS_SYSCON_MAX
+ };
+@@ -68,6 +179,8 @@ struct ufs_sprd_vreg {
+ };
+ 
+ struct ufs_sprd_priv {
++	unsigned int caps;
++	unsigned int quirks;
+ 	struct ufs_sprd_rst rci[SPRD_UFS_RST_MAX];
+ 	struct ufs_sprd_syscon sysci[SPRD_UFS_SYSCON_MAX];
+ 	struct ufs_sprd_vreg vregi[SPRD_UFS_VREG_MAX];
+diff --git a/include/linux/mmc/host.h b/include/linux/mmc/host.h
+index ba84f02c2a10..32aa19ceafff 100644
+--- a/include/linux/mmc/host.h
++++ b/include/linux/mmc/host.h
+@@ -574,6 +574,8 @@ struct mmc_host {
+ 
+ 	/* Host Software Queue support */
+ 	bool			hsq_enabled;
++	/* CMD23 carries a block count only: no reliable write, no data tag */
++	bool			cmd23_count_only;
+ 	int			hsq_depth;
+ 
+ 	u32			err_stats[MMC_ERR_MAX];

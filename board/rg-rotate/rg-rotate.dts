@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Anbernic RG Rotate, standalone CFW boot: the SPL loads the kernel straight
+ * from eMMC with no SML/TOS secure world and no u-boot. Everything that only
+ * existed for those (and for the modem, which this build does not use) is
+ * handed back to Linux. The audio carveouts and pm_sys regions stay; they live
+ * in ums512.dtsi.
+ */
+
+#include "rg-rotate-base.dtsi"
+
+/ {
+	model = "Anbernic RG Rotate";
+
+	/* No bootloader to supply a command line.
+	 * dmesg is read over the USB serial. panic=5: once sprd_wdt
+	 * owns the watchdog a panic would halt forever; reboot through the
+	 * sc27xx restart handler instead. */
+	chosen {
+		bootargs = "panic=5 loglevel=0 quiet console=ttyGS0";
+	};
+
+	/* PSCI comes from the SPL-loaded EL3 monitor (package/ums512-spl),
+	 * which does CPU_SUSPEND to a core power-down. ums512.dtsi's CORE_PD
+	 * carries stock's big_core_pd numbers; the A55s get stock's
+	 * lit_core_pd, without which they never stayed idle long enough
+	 * (10 ms) for the governor to pick it. */
+	idle-states {
+		LIT_CORE_PD: lit-core-pd {
+			compatible = "arm,idle-state";
+			entry-latency-us = <1000>;
+			exit-latency-us = <500>;
+			min-residency-us = <2500>;
+			local-timer-stop;
+			arm,psci-suspend-param = <0x00010000>;
+		};
+	};
+};
+
+&CPU0 {
+	cpu-idle-states = <&LIT_CORE_PD>;
+};
+
+&CPU1 {
+	cpu-idle-states = <&LIT_CORE_PD>;
+};
+
+&CPU2 {
+	cpu-idle-states = <&LIT_CORE_PD>;
+};
+
+&CPU3 {
+	cpu-idle-states = <&LIT_CORE_PD>;
+};
+
+&CPU4 {
+	cpu-idle-states = <&LIT_CORE_PD>;
+};
+
+&CPU5 {
+	cpu-idle-states = <&LIT_CORE_PD>;
+};
+
+/ {
+	/* SYSTEM_SUSPEND takes the SoC into deep sleep, where the 26 MHz XO
+	 * stops and the system counter loses power; the monitor restarts it
+	 * where it stopped, and the time asleep comes from the RTC. */
+	timer {
+		arm,no-tick-in-suspend;
+	};
+};
+
+&{/reserved-memory} {
+	/delete-node/ cp-mem@89600000;
+	/delete-node/ sipc-mem@8e000000;
+	/delete-node/ iq-mem@90000000;
+	/delete-node/ sml-mem@94000000;
+	/delete-node/ tos-mem@94040000;
+	/delete-node/ sh-mem@9a000000;
+	/delete-node/ uboot-log@9de80000;
+	/delete-node/ framebuffer-region@9e000000;
+	/delete-node/ logobuffer-tail@9e1fa400;
+	/delete-node/ sysdump-uboot@9f000000;
+	/delete-node/ widevine-mem@e3800000;
+	/delete-node/ faceid-mem@fd270000;
+	/delete-node/ vdsp-mem@fd770000;
+	/delete-node/ rebootescrow@fff70000;
+
+	/* SPL's EL2 entry stub and boot records (linux_entry.S); must match
+	 * the SPL. */
+	cfw-el2-page@80002000 {
+		reg = <0 0x80002000 0 0x1000>;
+		no-map;
+	};
+
+	/* EL3 monitor (PSCI): code, stacks, and a status page at +0xf000.
+	 * Must match CFW_MON_BASE in the SPL. */
+	cfw-monitor@80100000 {
+		reg = <0 0x80100000 0 0x10000>;
+		no-map;
+	};
+};
+
+/* The pm_sys CM4 owns the SoC's deep-sleep handshake. The CFW SPL never sets
+ * up the firewall, so its reset is not TZPC-locked and the remoteproc can start
+ * it; S12firmware puts its firmware in
+ * place, then loads the driver. */
+&pmsys {
+	status = "okay";
+};
+
+/* Wi-Fi and Bluetooth: off until something here powers the module, which the
+ * stock u-boot did. Unpowered, it floods the log with SDHCI register dumps. */
+&sdio1 {
+	status = "disabled";
+};
+
+/* The panel is brought up cold by the kernel, with no splash to inherit. */
+&dpu {
+	/delete-property/ memory-region;
+};
+
