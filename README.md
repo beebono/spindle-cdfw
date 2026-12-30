@@ -76,8 +76,8 @@ module is never powered.
 - `src/`: the console's own programs. `spindle` is what it shows from boot on:
   covers to swipe through with the lid closed (sideways for games, up and down
   for the discs of one), a disc that follows the lid as it opens, and the game.
-  Closing the lid pauses and saves. The side button shows its settings, kept in
-  `/games/spindle.conf`; saves go to `/games/saves`, the log to
+  Closing the lid pauses and saves. The side button shows its settings, and a
+  way to restart the game; they are kept in `/games/spindle.conf`; saves go to `/games/saves`, the log to
   `/var/log/spindle.log`. Its two games are still named in `spindle.c`.
   `fliplog` logs the lid's motion to `/games/flips`. `make -C src replay` builds
   a tool for the computer that puts such logs through the same lid tracker and

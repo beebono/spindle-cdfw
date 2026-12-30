@@ -25,11 +25,13 @@ struct picture {
 int core_start(const char *so, const char *saves);
 void core_stop(void);			/* saves first */
 
-/* This disc of this game in the drive: loads, resumes or swaps as needed. */
+/* This disc of this game in the drive: resumes it, swapping if it was left on
+ * another, or starts it from this one. */
 void core_want(const struct game *g, int disc);
 int core_ready(void);			/* it is */
 void core_run(int on);			/* off saves */
-void core_tick(void);			/* the screen refreshed */
+void core_restart(void);		/* from the disc in the drive */
+void core_tick(int n);			/* the screen refreshed, N times */
 void core_pad(unsigned int buttons);	/* RETRO_DEVICE_ID_JOYPAD bits */
 const struct picture *core_picture(void);	/* stays as it is until the next call */
 float core_rumble(void);

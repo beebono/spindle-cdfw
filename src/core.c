@@ -33,7 +33,7 @@ static const char *const options[][2] = {
 #define CALLS(X) X(retro_set_environment) X(retro_set_video_refresh) \
 	X(retro_set_audio_sample) X(retro_set_audio_sample_batch) X(retro_set_input_poll) \
 	X(retro_set_input_state) X(retro_init) X(retro_deinit) X(retro_load_game) \
-	X(retro_unload_game) X(retro_run) X(retro_get_system_av_info) X(retro_serialize_size) \
+	X(retro_unload_game) X(retro_reset) X(retro_run) X(retro_get_system_av_info) X(retro_serialize_size) \
 	X(retro_serialize) X(retro_unserialize) X(retro_get_memory_data) X(retro_get_memory_size)
 #define X(f) static __typeof__(f) *p_##f;
 CALLS(X)
@@ -44,7 +44,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 /* under the lock */
 static const struct game *want, *have;
-static int want_disc, have_disc, want_run, running, ticks, quit;
+static int want_disc, have_disc, want_run, running, restart, ticks, quit;
 static struct core_stats stats;
 
 /* the thread's own */
@@ -336,6 +336,14 @@ static int put_in(int disc, int frames)
 	return drive.set_eject_state(false) ? 0 : -1;
 }
 
+/* Start from the disc in the drive. */
+static void reset(void)
+{
+	p_retro_reset();
+	atomic_store(&motors, 0);
+}
+
+/* "disc" is the one asked for, then the one that is in. */
 static int load(const struct game *g, int *disc, int *is_fresh)
 {
 	struct retro_game_info info = { .path = g->disc[0] };
@@ -373,23 +381,29 @@ static int load(const struct game *g, int *disc, int *is_fresh)
 	else
 		card_size = 0;
 
-	*disc = 0;
 	*is_fresh = 1;
 	b = read_file(file_of(g, "state"), &n);
 	if (b && n > sizeof(h)) {
 		memcpy(&h, b, sizeof(h));
 		if (!strcmp(h.magic, MAGIC) && h.size == n - sizeof(h) && (int)h.disc < g->discs) {
 			/* its disc first: the state does not bring it */
-			if (h.disc && !put_in(h.disc, 0))
-				*disc = h.disc;
-			if (*disc == (int)h.disc && p_retro_unserialize(b + sizeof(h), h.size))
+			if ((!h.disc || !put_in(h.disc, 0)) &&
+			    p_retro_unserialize(b + sizeof(h), h.size)) {
 				*is_fresh = 0;
-			else
+				*disc = h.disc;
+			}
+			if (*is_fresh)
 				fprintf(stderr, "core: the state of %s does not load; starting it\n",
 					g->name);
 		}
 	}
 	free(b);
+	if (*is_fresh && g->discs > 1) {
+		/* the core always loads the first one: boot from ours instead */
+		if (put_in(*disc, 0))
+			*disc = 0;
+		reset();
+	}
 	return 0;
 }
 
@@ -442,6 +456,7 @@ static void *work(void *arg)
 			running = 0;
 			if (g != have) {
 				unload();
+				now_disc = disc;
 				ok = !load(g, &now_disc, &is_fresh);
 			}
 			if (ok && now_disc != disc && !put_in(disc, SWAP_FRAMES))
@@ -458,6 +473,14 @@ static void *work(void *arg)
 				want = have;
 				want_disc = have_disc;
 			}
+			continue;
+		}
+		if (have && restart) {
+			restart = 0;
+			pthread_mutex_unlock(&lock);
+			reset();
+			fprintf(stderr, "core: %s restarted from disc %d\n", have->name, have_disc + 1);
+			pthread_mutex_lock(&lock);
 			continue;
 		}
 		if (!have || !run) {
@@ -569,13 +592,23 @@ void core_run(int on)
 	pthread_mutex_unlock(&lock);
 }
 
-void core_tick(void)
+void core_restart(void)
 {
 	pthread_mutex_lock(&lock);
-	if (ticks < 2)
-		ticks++;
-	else if (running)
-		stats.late++;
+	restart = 1;
+	pthread_cond_signal(&changed);
+	pthread_mutex_unlock(&lock);
+}
+
+void core_tick(int n)
+{
+	pthread_mutex_lock(&lock);
+	ticks += n;
+	if (ticks > 3) {
+		if (running)
+			stats.late += ticks - 3;
+		ticks = 3;
+	}
 	pthread_cond_signal(&changed);
 	pthread_mutex_unlock(&lock);
 }

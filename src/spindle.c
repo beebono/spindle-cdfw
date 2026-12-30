@@ -49,13 +49,16 @@
 /* M4: two games, by hand. A library comes with M5. */
 static const struct game games[] = {
 	{ "Rayman", 1, { "/games/Rayman.chd" } },
+	{ "Vigilante 8", 1, { "/games/Vigilante 8.chd" } },
+	/* with the first game as another disc, it opens that one's levels */
 	{ "Vigilante 8 - 2nd Offense", 2, { "/games/Vigilante 8 - 2nd Offense.chd",
 					    "/games/Vigilante 8.chd" } },
 };
 static const struct art art[] = {
 	{ "RAYMAN", 1, 1, 1 },
+	{ "VIGILANTE 8", 0, 1, 1 },
 	{ "VIGILANTE 8|2ND OFFENSE", 2, 1, 2 },
-	{ "VIGILANTE 8", 0, 2, 2 },
+	{ "OLD LEVELS|FOR 2ND OFFENSE", 3, 2, 2 },
 };
 #define GAMES (int)(sizeof(games) / sizeof(games[0]))
 #define ARTS (int)(sizeof(art) / sizeof(art[0]))
@@ -265,7 +268,8 @@ static void *watch_imu(void *arg)
 
 /* --- settings --- */
 
-static int panel, chosen;
+static int panel, chosen;	/* the row after the settings restarts the game */
+static int64_t unsaved;		/* since when, or 0 */
 static struct timespec conf_time;
 
 static void conf_check(void)
@@ -289,13 +293,24 @@ static void change(const struct param *p, float v)
 	pthread_mutex_lock(&lid_lock);
 	*p->v = v;
 	pthread_mutex_unlock(&lid_lock);
-	conf_save(CONF);
-	conf_check();
+	unsaved = now_us();
+}
+
+/* A little after the last change: writing it can take longer than a frame. */
+static void conf_keep(int now)
+{
+	struct stat st;
+
+	if (!unsaved || (!now && now_us() - unsaved < 2000000))
+		return;
+	unsaved = 0;
+	if (!conf_save(CONF) && !stat(CONF, &st))
+		conf_time = st.st_mtim;
 }
 
 static void press(int code)
 {
-	const struct param *p = &params[chosen];
+	const struct param *p = &params[chosen < n_params ? chosen : 0];
 	float v = *p->v;
 
 	if (code == BTN_THUMBR) {
@@ -305,10 +320,16 @@ static void press(int code)
 	if (!panel)
 		return;
 	if (code == BTN_DPAD_UP)
-		chosen = (chosen + n_params - 1) % n_params;
+		chosen = (chosen + n_params) % (n_params + 1);
 	else if (code == BTN_DPAD_DOWN)
-		chosen = (chosen + 1) % n_params;
-	else if (code == BTN_DPAD_LEFT)
+		chosen = (chosen + 1) % (n_params + 1);
+	else if (chosen == n_params && code == BTN_DPAD_RIGHT) {
+		core_restart();
+		panel = 0;
+	}
+	if (chosen == n_params)
+		return;
+	if (code == BTN_DPAD_LEFT)
 		v -= p->step;
 	else if (code == BTN_DPAD_RIGHT)
 		v += p->step;
@@ -317,13 +338,13 @@ static void press(int code)
 	change(p, v);
 }
 
-#define PITCH	((SIZE - 30) / n_params)
+#define PITCH	((SIZE - 30) / (n_params + 1))
 
 static void draw_panel(struct buf *b)
 {
 	char s[40];
 
-	for (int y = 8; y < 28 + n_params * PITCH; y++)
+	for (int y = 8; y < 28 + (n_params + 1) * PITCH; y++)
 		for (int x = 48; x < 408; x++)
 			b->px[(size_t)y * b->stride + x] = 0x10121a;
 	for (int i = 0; i < n_params; i++) {
@@ -331,8 +352,11 @@ static void draw_panel(struct buf *b)
 
 		snprintf(s, sizeof(s), "%c%-11s%7g%s", i == chosen ? '>' : ' ', params[i].name,
 			 *params[i].v, *params[i].v == params[i].def ? "" : " :");
-		draw_text(b->px, b->stride, 60, 20 + i * PITCH, 4, c, s);
+		draw_text(b->px, b->stride, 60, 20 + i * PITCH, 3, c, s);
 	}
+	draw_text(b->px, b->stride, 60, 20 + n_params * PITCH, 3,
+		  chosen == n_params ? 0xffd060 : 0xc0c0c8,
+		  chosen == n_params ? ">restart game  >" : " restart game");
 }
 
 /* --- the picker --- */
@@ -549,7 +573,7 @@ int main(int argc, char **argv)
 		/* a touch into the frame, so the lid is read as late as may be;
 		 * in the game, until the core is likely done with this one */
 		t = now_us();
-		wait = flipped + (scene.game >= 1 ? 9 : conf.wait_ms) * 1000;
+		wait = flipped + (scene.game >= 1 && !panel ? 9 : conf.wait_ms) * 1000;
 		if (flipped && t < wait)
 			usleep(wait - t);
 
@@ -626,7 +650,9 @@ int main(int argc, char **argv)
 		if (t - checked > 500000) {
 			struct timespec old = conf_time;
 
-			conf_check();
+			conf_keep(lid.state == LID_CLOSED);
+			if (!unsaved)
+				conf_check();
 			redraw |= old.tv_sec != conf_time.tv_sec || old.tv_nsec != conf_time.tv_nsec;
 			checked = t;
 		}
@@ -704,13 +730,15 @@ int main(int argc, char **argv)
 		if (seen > worst)
 			worst = seen;
 		t = show(target);
-		core_tick();
+		/* a refresh missed by the drawing is still one for the game */
+		core_tick(flipped ? fmaxf(1, lrintf((float)(t - flipped) / period)) : 1);
 		if (flipped && t - flipped > period * 3 / 2)
 			late++;
 		frames++;
 		flipped = t;
 		back = !back;
 	}
+	conf_keep(1);
 	rumble_set(0);
 	hurry(0);
 	core_stop();
