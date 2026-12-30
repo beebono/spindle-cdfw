@@ -1,0 +1,5 @@
+config BR2_PACKAGE_FLIPLOG
+	bool "fliplog"
+	help
+	  Logs the lid's gyro, accelerometer and hall switch to CSV, for
+	  milestone M1.

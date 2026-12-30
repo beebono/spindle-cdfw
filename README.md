@@ -3,10 +3,10 @@
 Custom firmware for the Anbernic RG Rotate (Unisoc T618) that makes it one
 purpose-built object: a pocket PS1 whose swivel is the disc lid.
 
-**State:** bring-up. The first image boots on an RG Rotate: all eight cores, the
-panel, the pad, the battery, the sound card and both coprocessors come up. The
-motion sensors do not give data yet, and MTP and USB audio are untested on a
-device. There is no frontend.
+**State:** bring-up. It boots on an RG Rotate: all eight cores, the panel, touch,
+the pad, the hall switch, the battery, the sound card, both coprocessors, MTP and
+the USB console come up, and the motion sensor can be read. USB audio is untested.
+There is no frontend.
 
 ## Build
 
@@ -60,6 +60,8 @@ adapters have no DAC and do not work.
 
 ## Not there yet
 
+- The CM4 does not stream the motion sensor to Linux, so the kernel's driver for it
+  gives nothing. `fliplog` reads the chip's registers through the CM4 instead.
 - USB audio is built in but untested, and nothing switches to it by itself.
 - An SD card put in after boot is not noticed.
 - The GPU's userspace is not in the image.
@@ -71,7 +73,7 @@ module is never powered.
 
 - `board/rg-rotate/`: device tree, kernel configuration and patches, first
   stage, root file system overlay, installer.
-- `package/`: the SPL and ALSA's use-case profiles.
+- `package/`: `fliplog` (logs the lid's motion to `/games/flips`), the SPL and ALSA's use-case profiles.
 
 The kernel patches are the Unisoc drivers mainline Linux 7.3.9 lacks, from
 [linux-mainline-sprd](https://github.com/beebono/linux-mainline-sprd) and, for
