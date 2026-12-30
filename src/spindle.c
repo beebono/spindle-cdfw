@@ -463,7 +463,8 @@ static int find_input(const char *want)
 }
 
 static const struct { int code, id; } pad_map[] = {
-	{ BTN_SOUTH, RETRO_DEVICE_ID_JOYPAD_B }, { BTN_EAST, RETRO_DEVICE_ID_JOYPAD_A },
+	/* the kernel names these two by their letters: A is on the right, B below */
+	{ BTN_SOUTH, RETRO_DEVICE_ID_JOYPAD_A }, { BTN_EAST, RETRO_DEVICE_ID_JOYPAD_B },
 	{ BTN_NORTH, RETRO_DEVICE_ID_JOYPAD_X }, { BTN_WEST, RETRO_DEVICE_ID_JOYPAD_Y },
 	{ BTN_DPAD_UP, RETRO_DEVICE_ID_JOYPAD_UP }, { BTN_DPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_DOWN },
 	{ BTN_DPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_LEFT }, { BTN_DPAD_RIGHT, RETRO_DEVICE_ID_JOYPAD_RIGHT },
