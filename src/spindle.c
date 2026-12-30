@@ -12,6 +12,7 @@
  * Draws with the CPU straight to the display, so it needs no GPU driver.
  */
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <drm/drm.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_mode.h>
@@ -356,9 +357,16 @@ static int game, *disc;		/* what is chosen: a game, and of each its disc */
 static struct {
 	int down, axis;		/* a finger; 1 along the games, 2 along the discs */
 	float x, y, x0, y0;	/* on the screen */
-	float at, speed;	/* how far the covers are slid, pixels; and a second */
-	int64_t t;
-} pick;
+	float at;		/* how far the chosen cover is from its place, pixels */
+	float caught;		/* the same, when the finger came down */
+	int from;		/* a letter skipped: the picture that leaves, else -1 */
+	struct { float to; int64_t t; } trace[8];	/* the finger, lately */
+	unsigned int traced;
+	float far, secs;	/* a long glide: its start and length */
+	int64_t t;		/* and when it began */
+} pick = { .from = -1 };
+
+#define STEP	(SIZE + GAP)	/* from one cover to the next */
 
 static int art_of(int g, int d)
 {
@@ -378,26 +386,78 @@ static int beside(int games, int discs)
 	return d < 0 || d >= lib.game[g].discs ? -1 : art_of(g, d);
 }
 
-/* The one before (-1) or after (1), along the way it is being slid. */
-static int neighbour(int way)
+/* The one some steps from the chosen one, along the way they are being slid. */
+static int along(int steps)
 {
-	return pick.axis == 2 ? beside(0, way) : beside(way, 0);
+	return pick.axis == 2 ? beside(0, steps) : beside(steps, 0);
 }
 
-/* Has the pictures ready that a swipe or two can bring up. */
+/* Titles are sorted without regard to case; all before A count as one letter,
+ * and so do all after Z. */
+static int letter(int g)
+{
+	int c = tolower((unsigned char)lib.game[g].disc[0].title[0]);
+
+	return c < 'a' ? 'a' - 1 : c > 'z' ? 'z' + 1 : c;
+}
+
+/* The first game of the next letter; or back to the first of this one, and
+ * from there of the one before. The chosen one if there is none. */
+static int by_letter(int way)
+{
+	int g = game;
+
+	if (way > 0) {
+		while (g < lib.n && letter(g) == letter(game))
+			g++;
+		return g < lib.n ? g : game;
+	}
+	if (g > 0)
+		g--;
+	while (g > 0 && letter(g - 1) == letter(g))
+		g--;
+	return g;
+}
+
+/* The left or upper one of the two covers in view, in steps from the chosen. */
+static int in_view(void)
+{
+	return floorf(-pick.at / STEP);
+}
+
+/* Has the pictures ready that come into view next, and keeps those that are. */
 static void look_ahead(void)
 {
-	static const int near[][2] = { { 0, 0 }, { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
-				       { 2, 0 }, { -2, 0 } };
-	int ids[7], n = 0;
+	int ids[9], n = 0, view = in_view();
 
+#define WANT(id) do { if (n < 9 && (ids[n] = (id)) >= 0) n++; } while (0)
 	if (!lib.n) {
 		ids[n++] = 0;
 	} else {
-		for (int i = 0; i < 7; i++)
-			if ((ids[n] = beside(near[i][0], near[i][1])) >= 0)
-				n++;
+		WANT(beside(0, 0));
+		if (view < -1 || view > 0) {	/* a long glide */
+			int way = view < 0 ? 1 : -1;
+
+			WANT(along(view));
+			WANT(along(view + 1));
+			WANT(along(view + (way > 0 ? 2 : -1)));
+			WANT(along(view + (way > 0 ? 3 : -2)));
+			WANT(along(-way));
+			WANT(along(way));
+		} else {
+			if (pick.from >= 0)
+				WANT(pick.from);
+			WANT(beside(1, 0));
+			WANT(beside(-1, 0));
+			WANT(beside(by_letter(1) - game, 0));
+			WANT(beside(by_letter(-1) - game, 0));
+			WANT(beside(0, 1));
+			WANT(beside(0, -1));
+			WANT(beside(2, 0));
+			WANT(beside(-2, 0));
+		}
 	}
+#undef WANT
 	art_focus(ids, n);
 }
 
@@ -490,39 +550,122 @@ static const struct picture *message(const char *a, const char *b)
 	return &p;
 }
 
-static void pick_moved(void)
+/* Chooses the one that is mostly in view, wherever they are gliding to. */
+static void pick_catch(void)
+{
+	if (pick.at && pick.axis == 1 && pick.from < 0) {
+		int steps = lrintf(-pick.at / STEP);
+
+		game += steps;
+		pick.at += steps * STEP;
+	} else {
+		pick.at = 0;
+		pick.axis = 0;
+	}
+	pick.from = -1;
+	pick.far = 0;
+	look_ahead();
+}
+
+static void pick_touched(void)
+{
+	pick_catch();
+	pick.down = 1;
+	pick.caught = pick.at;
+	pick.x0 = pick.x;
+	pick.y0 = pick.y;
+	pick.traced = 0;
+}
+
+/* T is when the finger was there. */
+static void pick_moved(int64_t t)
 {
 	float u, v, to;
-	int64_t t = now_us();
 
 	draw_to_cover(pick.x - pick.x0, pick.y - pick.y0, &u, &v);
 	if (!pick.axis && fmaxf(fabsf(u), fabsf(v)) > 12)
 		pick.axis = fabsf(u) > fabsf(v) ? 1 : 2;
+	to = pick.axis == 2 ? v : u;
+	pick.trace[pick.traced % 8].to = to;
+	pick.trace[pick.traced++ % 8].t = t;
 	if (!pick.axis)
 		return;
-	to = pick.axis == 1 ? u : v;
-	if (neighbour(to < 0 ? 1 : -1) < 0)
+	to += pick.caught;
+	if (along(to < 0 ? 1 : -1) < 0)
 		to *= .25f;		/* nothing there: it gives a little */
-	if (t > pick.t)
-		pick.speed += ((to - pick.at) / ((t - pick.t) / 1e6f) - pick.speed) * .5f;
 	pick.at = to;
-	pick.t = t;
+	look_ahead();
 }
 
-static void pick_let_go(void)
+/* The finger's speed over its last 50 ms, pixels a second. */
+static float pick_speed(int64_t t)
 {
-	int way = pick.at < 0 ? 1 : -1;
+	int last = pick.traced - 1, i = last;
+
+	if (last < 0 || t - pick.trace[last % 8].t > 60000)
+		return 0;	/* it had come to rest */
+	while (i > 0 && last - i < 7 && pick.trace[last % 8].t - pick.trace[i % 8].t < 50000)
+		i--;
+	if (pick.trace[last % 8].t - pick.trace[i % 8].t < 4000)
+		return 0;
+	return (pick.trace[last % 8].to - pick.trace[i % 8].to) * 1e6f /
+	       (pick.trace[last % 8].t - pick.trace[i % 8].t);
+}
+
+/* Onwards to the next one, or past several after a hard flick. */
+static void pick_let_go(int64_t t, int verbose)
+{
+	float speed = pick_speed(t), p = -pick.at / STEP, moved;
+	int steps = 0, way = speed < 0 ? 1 : -1;
 
 	pick.down = 0;
-	if (!pick.axis || neighbour(way) < 0)
+	if (!pick.axis || !pick.traced)
 		return;
-	if (fabsf(pick.at) < conf.swipe && !(pick.speed * -way > 500 && fabsf(pick.at) > 20))
-		return;
+	moved = fabsf(pick.trace[(pick.traced - 1) % 8].to);
+	if (moved > 20 && fabsf(speed) > 500) {
+		steps = way > 0 ? ceilf(p) : floorf(p);
+		if (pick.axis == 1 && fabsf(speed) >= conf.flick)
+			steps += way * (1 + (int)((fabsf(speed) - conf.flick) / 1000));
+	} else if (moved > 20) {
+		steps = fabsf(p);
+		steps += (fabsf(p) - steps) * STEP >= conf.swipe;
+		steps = p < 0 ? -steps : steps;
+	}
+	while (steps && along(steps) < 0)
+		steps += steps < 0 ? 1 : -1;
+	if (verbose)
+		printf("swipe: %.0f pixels, %.0f a second: %+d\n", moved, fabsf(speed), steps);
 	if (pick.axis == 1)
-		game += way;
+		game += steps;
 	else
-		disc[game] += way;
-	pick.at += way * (SIZE + GAP);	/* it is the chosen one that slides now */
+		disc[game] += steps;
+	pick.at += steps * STEP;	/* it is the chosen one that slides now */
+	if (abs(steps) > 1) {
+		/* slowing down evenly from the finger's speed, to stop there */
+		pick.far = pick.at;
+		pick.secs = fmaxf(.35f, fminf(1.2f, 2 * fabsf(pick.at / speed)));
+		pick.t = now_us();
+	}
+	look_ahead();
+}
+
+/* L1 and R1: the old cover leaves and the new one comes, however far it is. */
+static void pick_letter(int way)
+{
+	int to;
+
+	if (!lib.n || pick.down)
+		return;
+	pick_catch();
+	to = by_letter(way);
+	pick.axis = 1;
+	if (to == game) {
+		pick.at = way * -40;	/* nothing there: it gives a little */
+	} else {
+		pick.from = beside(0, 0);
+		pick.at = way * STEP;
+		game = to;
+	}
 	look_ahead();
 }
 
@@ -537,10 +680,40 @@ static int pick_step(int64_t t)
 		return pick.axis != 0;
 	if (pick.at == 0)
 		return 0;
-	pick.at *= expf(-dt / .055f);
-	if (fabsf(pick.at) < .5f)
-		pick.at = 0;
+	if (pick.far) {
+		float left = 1 - fmaxf(0, t - pick.t) / 1e6f / pick.secs;
+
+		pick.at = left > 0 ? pick.far * left * left : 0;
+	} else {
+		pick.at *= expf(-dt / .055f);
+	}
+	if (fabsf(pick.at) < .5f) {
+		pick.at = pick.far = 0;
+		pick.from = -1;
+	}
+	look_ahead();
 	return 1;
+}
+
+/* The one or two covers in view. */
+static void pick_view(struct slide *s, const struct slot *chosen)
+{
+	int view = in_view();
+	float at = pick.at;
+
+	s->a = chosen;
+	s->b = NULL;
+	if (pick.from >= 0) {
+		s->b = art_get(pick.from);
+	} else if (lrintf(at)) {
+		int a = along(view), b = along(view + 1);
+
+		at += view * STEP;
+		s->a = a < 0 ? NULL : art_get(a);
+		s->b = b < 0 || !lrintf(at) ? NULL : art_get(b);
+	}
+	s->u = pick.axis == 1 ? at : 0;
+	s->v = pick.axis == 2 ? at : 0;
 }
 
 /* --- */
@@ -687,6 +860,7 @@ int main(int argc, char **argv)
 				 ev.value);
 			pthread_mutex_unlock(&lid_lock);
 			redraw = 1;
+			pick_catch();	/* what is seen is what is opened */
 			pick.down = pick.axis = 0;
 			pick.at = 0;
 			if (ev.value)
@@ -712,6 +886,8 @@ int main(int argc, char **argv)
 			}
 			if (lid.state != LID_CLOSED)
 				press(ev.code);
+			else if (scene.settled && (ev.code == BTN_TL || ev.code == BTN_TR))
+				pick_letter(ev.code == BTN_TR ? 1 : -1);
 		}
 		while (in[TOUCH].fd >= 0 && read(in[TOUCH].fd, &ev, sizeof(ev)) == sizeof(ev)) {
 			static int begun, ended;
@@ -727,18 +903,13 @@ int main(int argc, char **argv)
 					begun = ended = 0;
 				continue;
 			}
-			if (begun) {
-				pick.down = 1;
-				pick.axis = 0;
-				pick.at = pick.speed = 0;
-				pick.x0 = pick.x;
-				pick.y0 = pick.y;
-				pick.t = now_us();
-			}
-			if (pick.down)
-				pick_moved();
+			t = ev.input_event_sec * 1000000LL + ev.input_event_usec;
+			if (begun)
+				pick_touched();
+			if (pick.down && !ended)
+				pick_moved(t);
 			if (ended && pick.down)
-				pick_let_go();
+				pick_let_go(t, verbose);
 			begun = ended = 0;
 			redraw = 1;
 		}
@@ -767,7 +938,8 @@ int main(int argc, char **argv)
 		scene_frame(&scene, &l, t, seen, &frame);
 		frame.art = art_get(lib.n ? art_of(game, disc[game]) : 0);
 
-		hurry(l.state == LID_OPENING || (l.state == LID_OPEN && frame.game < 1) || pick.down);
+		hurry(l.state == LID_OPENING || (l.state == LID_OPEN && frame.game < 1) || pick.down ||
+		      pick.at);
 		core_run(l.state != LID_CLOSED && scene.t_game && !missing);
 		core_pad(panel || l.state == LID_CLOSED ? 0 : pad);
 		audio_level(conf.volume < 1 || l.state == LID_CLOSED ? 0 :
@@ -825,12 +997,7 @@ int main(int argc, char **argv)
 			  lib.n ? message("NO DISC", "THIS ONE CANNOT BE READ") :
 				  message("NO GAMES YET", "COPY THEM OVER BY USB"));
 		if (l.state == LID_CLOSED && scene.settled) {
-			int b = pick.at ? neighbour(pick.at < 0 ? 1 : -1) : -1;
-
-			slide.b = b < 0 ? NULL : art_get(b);
-			slide.a = frame.art;
-			slide.u = pick.axis == 1 ? pick.at : 0;
-			slide.v = pick.axis == 2 ? pick.at : 0;
+			pick_view(&slide, frame.art);
 			run(slide_job);
 		} else {
 			run(draw_job);

@@ -92,7 +92,8 @@ module is never powered.
   stage, root file system overlay, installer.
 - `src/`: the console's own programs. `spindle` is what it shows from boot on:
   covers to swipe through with the lid closed (sideways for games, up and down
-  for the discs of one), a disc that follows the lid as it opens, and the game.
+  for the discs of one; a hard flick goes past several games, and L1 and R1 go
+  to the previous and next letter), a disc that follows the lid as it opens, and the game.
   Closing the lid pauses and saves. The side button shows its settings, and a
   way to restart the game; they are kept in `/games/spindle.conf`; saves go to `/games/saves`, the log to
   `/var/log/spindle.log`.
