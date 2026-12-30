@@ -631,7 +631,7 @@ static int further(int way, int a, int b)
  * the finger at first, so that nothing jumps, and ever slower towards the end. */
 static void pick_glide(float speed, int64_t t)
 {
-	const float far = fabsf(pick.at), most = .4f + .15f * far / STEP;
+	const float far = fabsf(pick.at), most = .35f + .2f * far / STEP;
 
 	pick.far = pick.at;
 	pick.lean = 0;
@@ -642,6 +642,14 @@ static void pick_glide(float speed, int64_t t)
 		pick.lean = fminf(3, speed * pick.secs / far);	/* more would overshoot */
 	}
 	pick.t = t;
+}
+
+/* How many games a speed carries them past, the last swipes' included. One that
+ * is a hard flick by the finger's own speed gets some more. */
+static float pick_reach(float total, float own)
+{
+	return powf(total / conf.flick, 1.74f) +
+	       conf.loose * fmaxf(0, fminf(1, (own / conf.flick - 1) / .4f));
 }
 
 /* Onwards to the next one, or past several: the faster the further. */
@@ -671,7 +679,7 @@ static void pick_let_go(int64_t t, int verbose)
 			steps = further(way, steps, on ? pick.goal + way :
 					way > 0 ? (int)floorf(c) + 1 : (int)ceilf(c) - 1);
 		if (pick.axis == 1)
-			steps = further(way, steps, lrintf(p + way * powf(total / conf.flick, 1.74f)));
+			steps = further(way, steps, lrintf(p + way * pick_reach(total, fabsf(speed))));
 		pick.push = way * total;
 	} else {
 		if (pick.caught) {

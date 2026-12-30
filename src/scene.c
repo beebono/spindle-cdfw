@@ -58,6 +58,7 @@ const struct param params[] = {
 	{ "swipe", &conf.swipe, 90, 10, 20, 400, "pixels that turn to the next cover" },
 	{ "flick", &conf.flick, 5250, 250, 1000, 9000,
 	  "pixels a second that carry a swipe on to a second game; faster goes further" },
+	{ "loose", &conf.loose, 2, .5, 0, 8, "games that a hard flick coasts on past that" },
 	{ "build_up", &conf.build_up, 1, .1, 0, 2,
 	  "speed kept when swiping on before the covers stop; 0: none" },
 	{ "wait_ms", &conf.wait_ms, 4, 1, 0, 14,
