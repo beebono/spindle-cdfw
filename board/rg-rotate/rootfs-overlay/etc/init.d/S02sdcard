@@ -3,8 +3,7 @@
 # Mounts the microSD card, if there is one, on /media/sd.
 M=/media/sd
 
-case "$1" in
-start)
+try() {
 	for t in /sys/class/mmc_host/*/*:*/type; do
 		[ "$(cat "$t" 2>/dev/null)" = SD ] || continue
 		b=$(ls "${t%/type}/block" 2>/dev/null | head -n 1)
@@ -17,10 +16,29 @@ start)
 			mount -t vfat -o noatime,utf8 "$d" $M 2>/dev/null ||
 			mount -t ext4 -o noatime "$d" $M 2>/dev/null || continue
 			echo "sdcard: $d on $M"
-			exit 0
+			return 0
 		done
-		echo "sdcard: $b has no file system this can read"
 	done
+	return 1
+}
+
+# The kernel may still be finding the card when this runs.
+wait_for() {
+	i=0
+	while [ $i -lt "$1" ]; do
+		try && return 0
+		sleep 0.05
+		i=$((i + 1))
+	done
+	return 1
+}
+
+case "$1" in
+start)
+	mountpoint -q $M && exit 0
+	# a slow card's games still show up later, but not over USB
+	wait_for 12 && exit 0
+	{ wait_for 100 || echo "sdcard: none, or no file system this can read"; } >/dev/kmsg 2>&1 &
 	;;
 stop) mountpoint -q $M && umount $M ;;
 restart) "$0" stop; "$0" start ;;
