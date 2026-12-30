@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The USB console and MTP (spindle-usb). Early, for the console's sake.
+case "$1" in
+start) start-stop-daemon -S -b -m -p /run/spindle-usb.pid -x /bin/sh -- -c 'exec /usr/sbin/spindle-usb >/var/log/usb.log 2>&1' ;;
+stop) start-stop-daemon -K -q -p /run/spindle-usb.pid; killall umtprd 2>/dev/null; echo "" >/sys/kernel/config/usb_gadget/spindle/UDC 2>/dev/null ;;
+restart) "$0" stop; sleep 1; "$0" start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

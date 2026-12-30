@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Mounts the microSD card, if there is one, on /media/sd.
+M=/media/sd
+
+case "$1" in
+start)
+	for t in /sys/class/mmc_host/*/*:*/type; do
+		[ "$(cat "$t" 2>/dev/null)" = SD ] || continue
+		b=$(ls "${t%/type}/block" 2>/dev/null | head -n 1)
+		[ -n "$b" ] || continue
+		mkdir -p $M
+		# the first partition, or a card formatted without any
+		for d in /dev/${b}p1 /dev/$b; do
+			[ -b "$d" ] || continue
+			mount -t exfat -o noatime "$d" $M 2>/dev/null ||
+			mount -t vfat -o noatime,utf8 "$d" $M 2>/dev/null ||
+			mount -t ext4 -o noatime "$d" $M 2>/dev/null || continue
+			echo "sdcard: $d on $M"
+			exit 0
+		done
+		echo "sdcard: $b has no file system this can read"
+	done
+	;;
+stop) mountpoint -q $M && umount $M ;;
+restart) "$0" stop; "$0" start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

@@ -43,13 +43,27 @@ Only a console whose secure boot fuses are not blown accepts the unsigned SPL.
    partitions `l_agdsp` and `pm_sys`, then loads their drivers. The motion
    sensors are behind the CM4. No vendor firmware is shipped here.
 
-A root shell and the kernel's log are on the USB port as a serial device
-(`/dev/ttyACM0` on the host).
+## USB
 
-## Not working yet
+Plugged into a computer, the console is two things at once:
 
-- Wi-Fi and Bluetooth: the module is off, as nothing powers it without u-boot.
+- an MTP device with a **Games** folder (`/games` on the console) and, if a card
+  was in at boot, the **SD card**. Linux and Windows have MTP built in; macOS
+  needs an app for it. It is MTP and not a disk because the Games folder is on
+  the running system's own file system;
+- a serial port (`/dev/ttyACM0` on Linux) with a root shell and the kernel's log.
+
+USB audio adapters with their own DAC are ALSA card 1. Passive USB-C to 3.5 mm
+adapters have no DAC and do not work.
+
+## Not there yet
+
+- USB audio is built in but untested, and nothing switches to it by itself.
+- An SD card put in after boot is not noticed.
 - The GPU's userspace is not in the image.
+
+There is no Wi-Fi or Bluetooth, on purpose: the drivers are not built and the
+module is never powered.
 
 ## Layout
 

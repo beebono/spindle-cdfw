@@ -15,9 +15,10 @@
 	/* No bootloader to supply a command line.
 	 * dmesg is read over the USB serial. panic=5: once sprd_wdt
 	 * owns the watchdog a panic would halt forever; reboot through the
-	 * sc27xx restart handler instead. */
+	 * sc27xx restart handler instead. The console's own sound card is
+	 * always card 0 (asound.conf), even with a USB one there first. */
 	chosen {
-		bootargs = "panic=5 loglevel=0 quiet console=ttyGS0";
+		bootargs = "panic=5 loglevel=0 quiet console=ttyGS0 snd_usb_audio.index=1";
 	};
 
 	/* PSCI comes from the SPL-loaded EL3 monitor (package/ums512-spl),

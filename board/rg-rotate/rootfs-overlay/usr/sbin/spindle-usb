@@ -1,0 +1,70 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The USB port's device side: a serial console, and MTP for games. Stays
+# running. The console must come up whatever happens to MTP: with no other way
+# into the system, losing both would mean flashing it again.
+G=/sys/kernel/config/usb_gadget/spindle
+FFS=/dev/ffs-mtp
+CONF=/run/umtprd.conf
+
+setup() {
+	mountpoint -q /sys/kernel/config || mount -t configfs configfs /sys/kernel/config
+	mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/acm.console || return 1
+	echo 0x1d6b >$G/idVendor	# Linux Foundation
+	echo 0x0104 >$G/idProduct	# Multifunction Composite Gadget
+	echo Anbernic >$G/strings/0x409/manufacturer
+	echo "RG Rotate" >$G/strings/0x409/product
+	echo spindle >$G/strings/0x409/serialnumber
+	echo 500 >$G/configs/c.1/MaxPower
+	echo 1 >$G/functions/acm.console/console
+	[ -e $G/configs/c.1/acm.console ] || ln -s $G/functions/acm.console $G/configs/c.1/
+	mkdir -p $G/functions/ffs.mtp $FFS
+	mountpoint -q $FFS || mount -t functionfs mtp $FFS
+}
+
+unbind() { [ -z "$(cat $G/UDC)" ] || echo "" >$G/UDC; }
+
+bind() {
+	i=0
+	while [ $i -lt 50 ]; do
+		udc=$(ls /sys/class/udc | head -n 1)
+		[ -n "$udc" ] && echo "$udc" >$G/UDC && return 0
+		sleep 0.2
+		i=$((i + 1))
+	done
+	echo "usb: could not start the gadget"
+	return 1
+}
+
+config() {
+	cat /etc/umtprd/umtprd.conf
+	echo 'storage "/games" "Games" "rw"'
+	mountpoint -q /media/sd && echo 'storage "/media/sd" "SD card" "rw"'
+}
+
+setup || exit 1
+mkdir -p /games
+fails=0
+while :; do
+	unbind
+	rm -f $G/configs/c.1/ffs.mtp
+	if [ $fails -ge 5 ]; then
+		echo "usb: MTP keeps failing, console only"
+		bind
+		exit
+	fi
+	config >$CONF
+	umtprd -conf $CONF &
+	pid=$!
+	# its endpoints appear once it has described itself to the kernel; linked
+	# before that, MTP would keep the whole gadget from starting
+	i=0
+	while [ ! -e $FFS/ep3 ] && [ $i -lt 25 ]; do sleep 0.2; i=$((i + 1)); done
+	[ -e $FFS/ep3 ] && ln -s $G/functions/ffs.mtp $G/configs/c.1/
+	bind
+	start=$(cut -d. -f1 /proc/uptime)
+	wait $pid
+	# the kernel took the gadget down with it: start over
+	[ $(($(cut -d. -f1 /proc/uptime) - start)) -lt 10 ] && fails=$((fails + 1)) || fails=0
+	sleep 1
+done
