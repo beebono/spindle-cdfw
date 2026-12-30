@@ -13,7 +13,7 @@ struct conf {
 	struct lid_conf lid;
 	float gear, predict, catch_ms;
 	float coast_from, coast_ms;
-	float latch_ms, latch_grip, seat, spin, spinup_ms;
+	float latch_ms, latch_grip, seat, spin, spinup_ms, rumble;
 	float reveal_end, soft, grow;
 	float blur, shine;
 	float cover_turn, close_ms, hold_ms, fade_ms;
@@ -41,6 +41,7 @@ struct frame {
 	float cover;		/* the cover's radius, pixels; 0 is gone */
 	float cover_a;		/* its opacity, 0..1 */
 	float game;		/* the game's opacity, 0..1 */
+	float rumble;		/* the vibration motor, 0..1 */
 	int still;		/* same as the last one: no need to draw */
 };
 

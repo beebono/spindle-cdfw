@@ -23,11 +23,13 @@ const struct param params[] = {
 	  "how slowly it then loses the speed the lid gave it" },
 	{ "latch_ms", &conf.latch_ms, 120, 10, 1, 600,
 	  "once open: the spindle's catch, before the motor starts" },
-	{ "latch_grip", &conf.latch_grip, .85, .05, 0, 1,
+	{ "latch_grip", &conf.latch_grip, .65, .05, 0, 1,
 	  "share of the disc's speed that the catch takes" },
 	{ "seat", &conf.seat, .025, .005, 0, .1, "how far the disc drops as it seats" },
 	{ "spin", &conf.spin, 6, .5, 0, 8, "turns a second at the motor's full speed" },
 	{ "spinup_ms", &conf.spinup_ms, 900, 50, 20, 3000, "time to get to that" },
+	{ "rumble", &conf.rumble, .7, .1, 0, 1,
+	  "vibration as the motor spins up, gone as the game comes; 0: none" },
 	{ "reveal_end", &conf.reveal_end, .7, .05, .1, 1,
 	  "share of the travel at which the cover is gone" },
 	{ "soft", &conf.soft, 16, 4, 1, 120, "the shrinking cover's edge, pixels" },
@@ -203,6 +205,8 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 		/* ease over what the angle fell short by */
 		p = s->open_from + (1 - s->open_from) * smooth(since_ms(t, s->t_open) / 150);
 		f->game = smooth((since_ms(t, s->t_open) - conf.hold_ms) / conf.fade_ms);
+		f->rumble = conf.rumble * (1 - f->game) *
+			    smooth((since_ms(t, s->t_open) - conf.latch_ms) / conf.spinup_ms);
 		if (p >= 1)
 			s->open_from = 1;
 		f->still = s->settled;

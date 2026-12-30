@@ -6,7 +6,7 @@ all: fliplog spin
 
 fliplog: fliplog.c imu.c imu.h
 	$(CC) $(ALL_CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
-spin: spin.c scene.c draw.c lid.c imu.c scene.h lid.h imu.h
+spin: spin.c scene.c draw.c lid.c imu.c rumble.c rumble.h scene.h lid.h imu.h
 	$(CC) $(ALL_CFLAGS) -O3 $(LDFLAGS) -pthread -o $@ $(filter %.c,$^) -lm
 
 # for the computer: recorded openings through the tracker and the animation

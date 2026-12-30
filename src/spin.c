@@ -2,7 +2,7 @@
 /*
  * Milestone M3: a cover, a disc and the lid. No emulator, no library.
  *
- *   spin [-v]       -v tells of every opening
+ *   spin [-v] [-n]  -v tells of every opening, -n leaves the gyro alone
  *
  * With the lid open, Select shows the settings: up and down choose, left and
  * right change, Start puts the chosen one back to normal. They are kept in
@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include "imu.h"
+#include "rumble.h"
 #include "scene.h"
 
 #define CONF	"/games/spin.conf"
@@ -294,7 +295,7 @@ static void draw_job(int y0, int y1)
 
 int main(int argc, char **argv)
 {
-	int verbose = argc > 1 && !strcmp(argv[1], "-v");
+	int verbose = 0, no_gyro = 0;
 	struct sigaction sa = { .sa_handler = on_signal };
 	struct pollfd in[2] = { { .events = POLLIN }, { .events = POLLIN } };
 	int closed, back = 1, gyro, redraw = 1, frames = 0, late = 0;
@@ -304,9 +305,15 @@ int main(int argc, char **argv)
 	pthread_t th;
 	struct scene scene;
 
-	if (argc > 2 || (argc == 2 && !verbose)) {
-		fprintf(stderr, "usage: spin [-v]\n");
-		return 2;
+	for (int i = 1; i < argc; i++) {
+		if (!strcmp(argv[i], "-v")) {
+			verbose = 1;
+		} else if (!strcmp(argv[i], "-n")) {
+			no_gyro = 1;
+		} else {
+			fprintf(stderr, "usage: spin [-v] [-n]\n");
+			return 2;
+		}
 	}
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	sigaction(SIGINT, &sa, NULL);
@@ -328,7 +335,8 @@ int main(int argc, char **argv)
 		pthread_create(&th, NULL, worker, NULL);
 	draw_init(run);
 	display_open();
-	gyro = !imu_start() && !pthread_create(&th, NULL, watch_imu, NULL);
+	rumble_start();
+	gyro = !no_gyro && !imu_start() && !pthread_create(&th, NULL, watch_imu, NULL);
 
 	if (verbose)
 		printf("ready after %.1f s, gyro %s\n", (now_us() - start) / 1e6, gyro ? "on" : "missing");
@@ -385,6 +393,7 @@ int main(int argc, char **argv)
 		if (seen < t)
 			seen = t + period;
 		scene_frame(&scene, &l, t, seen, &frame);
+		rumble_set(frame.rumble);
 
 		if (verbose && l.state == LID_OPEN && was == LID_OPENING)
 			printf("open: %.1f deg, %.1f before the hall, %.0f ms after it%s, top %.0f deg/s; "
@@ -393,7 +402,8 @@ int main(int argc, char **argv)
 			       l.canned ? " (made up)" : "", l.peak, frames, late, l.n - read_at,
 			       frames ? cost / 1e3 / frames : 0, worst / 1e3);
 		if (verbose && l.state == LID_CLOSED && was != LID_CLOSED)
-			printf("closed: since open %d frames, %d late, drawing %.1f ms, worst %.1f\n",
+			printf("closed%s: %d frames, %d late, drawing %.1f ms, worst %.1f\n",
+			       was == LID_OPENING ? " before it was open" : "",
 			       frames, late, frames ? cost / 1e3 / frames : 0, worst / 1e3);
 		if (l.state != LID_CLOSED && l.state != was) {
 			began = l.t_state;
