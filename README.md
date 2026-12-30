@@ -73,8 +73,8 @@ module is never powered.
 
 - `board/rg-rotate/`: device tree, kernel configuration and patches, first
   stage, root file system overlay, installer.
-- `tools/flipreport.py`: what those logs say, on the computer.
 - `package/`: `fliplog` (logs the lid's motion to `/games/flips`), the SPL and ALSA's use-case profiles.
+- `tools/flipreport.py`: reports what `fliplog`'s logs say, on the computer.
 
 The kernel patches are the Unisoc drivers mainline Linux 7.3.9 lacks, from
 [linux-mainline-sprd](https://github.com/beebono/linux-mainline-sprd) and, for
