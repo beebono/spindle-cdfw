@@ -75,9 +75,13 @@ within a few seconds.
 A picture has the name of the game, or of one disc's file for that disc alone.
 "(USA)" and the like may differ. Without a picture there is a placeholder.
 
-`tools/getart.py FOLDER`, on the computer, gets the missing ones from
-[ScreenScraper](https://www.screenscraper.fr). It asks for your login there, whose
-quota it uses, and for a developer's, which ScreenScraper gives out on its forum.
+[Skraper](https://www.skraper.net) can get them from
+[ScreenScraper](https://www.screenscraper.fr) with your login there: have it save
+only the 2D box front, to `boxart`, and the support texture, to `media`, under the
+games' file names.
+
+`tools/getart.py FOLDER` does the same for developers who have ScreenScraper
+developer credentials of their own. None come with it; keep yours out of forks.
 
 ## Not there yet
 
@@ -106,7 +110,7 @@ module is never powered.
   animation, and `tools/library-test.sh` checks which games are found in a folder.
 - `package/`: those programs, [arqPSX](https://github.com/Arqulation/arqPSX), the SPL and ALSA's use-case profiles.
 - `tools/flipreport.py`: reports what `fliplog`'s logs say, on the computer.
-- `tools/getart.py`: gets box art and disc labels.
+- `tools/getart.py`: gets box art and disc labels, with your own developer credentials.
 
 The kernel patches are the Unisoc drivers mainline Linux 7.3.9 lacks, from
 [linux-mainline-sprd](https://github.com/beebono/linux-mainline-sprd) and, for
