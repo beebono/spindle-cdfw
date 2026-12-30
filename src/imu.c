@@ -3,10 +3,10 @@
  * The lid's IMU, an ICM-42607 on the I2C bus of the T618's CM4, and the hall
  * switch.
  *
- * The CM4's stock firmware sets a sensor up from a "recipe" of register steps,
- * then should stream samples, which it does not do here. It does read
- * registers on request (command 0x0e), some 1500 a second, so that is what
- * this uses.
+ * The CM4's stock firmware can set the sensor up from a "recipe" and should
+ * then stream samples. It does not stream here, and one recipe after another
+ * now and then hangs the CM4. It also reads and writes the chip's registers on
+ * request (command 0x0e), some 3000 a second, so this uses only that.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -25,10 +25,9 @@
 #define ARRAY_SIZE(a)	(sizeof(a) / sizeof((a)[0]))
 #define SHUB_DRV	"/sys/bus/rpmsg/drivers/sprd-shub"
 
-enum { ACCEL = 1, GYRO = 4, ALL = 0xff };		/* sensors */
-enum { ENABLE = 0, DISABLE = 1, BATCH = 2, RECIPE = 6, RESULT = 8,
-       REGISTER = 0x0e, VERSION = 0xcd };		/* commands */
-enum { READ = 1, WRITE = 2, CHECK_ID = 3, DELAY = 4 };	/* register steps */
+#define ALL_SENSORS	0xff
+enum { REGISTER = 0x0e, VERSION = 0xcd };	/* commands */
+enum { READ = 1, WRITE = 2 };			/* what to do to a register */
 
 #define IMU_BUS		0	/* never ask for bus 1: it hangs the CM4 */
 #define IMU_ADDR	0x68
@@ -137,77 +136,6 @@ static int wait_for(int want, uint8_t *data, int max, int ms)
 	return -1;
 }
 
-/* --- recipes: what stock Android sends for this chip --- */
-
-struct step { uint8_t op, reg, val, mask; };
-struct part { const struct step *s; int n; };
-#define PART(a)	{ a, ARRAY_SIZE(a) }
-
-static const struct step init[] = {
-	{ WRITE, 0x02, 0x10, 0x10 }, { DELAY, 0, 0, 100 },	/* soft reset */
-	{ WRITE, 0x20, 0x00, 0xe0 }, { WRITE, 0x21, 0x20, 0xe0 } };	/* 2000 dps, 8 g */
-static const struct step id[] = { { CHECK_ID, 0x75, 0x60, 0xff } };
-static const struct step a_on[] = {
-	{ WRITE, 0x21, 0x20, 0xe0 }, { WRITE, 0x1f, 0x03, 0x03 }, { DELAY, 0, 0, 50 } };
-static const struct step a_off[] = { { WRITE, 0x1f, 0, 0x03 }, { DELAY, 0, 0, 50 } };
-static const struct step a_data[] = {
-	{ READ, 0x0c, 0, 0xff }, { READ, 0x0b, 0, 0xff }, { READ, 0x0e, 0, 0xff },
-	{ READ, 0x0d, 0, 0xff }, { READ, 0x10, 0, 0xff }, { READ, 0x0f, 0, 0xff } };
-static const struct step a_rate[] = {
-	{ WRITE, 0x21, 0x07, 0x0f }, { WRITE, 0x21, 0x09, 0x0f },
-	{ WRITE, 0x21, 0x0b, 0x0f }, { WRITE, 0x21, 0x0c, 0x0f }, { DELAY, 0, 0, 50 } };
-static const struct step g_on[] = {
-	{ WRITE, 0x20, 0x00, 0xe0 }, { WRITE, 0x1f, 0x0c, 0x0c }, { DELAY, 0, 0, 50 } };
-static const struct step g_off[] = { { WRITE, 0x1f, 0, 0x0c }, { DELAY, 0, 0, 50 } };
-static const struct step g_data[] = {
-	{ READ, 0x12, 0, 0xff }, { READ, 0x11, 0, 0xff }, { READ, 0x14, 0, 0xff },
-	{ READ, 0x13, 0, 0xff }, { READ, 0x16, 0, 0xff }, { READ, 0x15, 0, 0xff } };
-static const struct step g_rate[] = {
-	{ WRITE, 0x20, 0x07, 0x0f }, { WRITE, 0x20, 0x09, 0x0f },
-	{ WRITE, 0x20, 0x0b, 0x0f }, { WRITE, 0x20, 0x0c, 0x0f }, { DELAY, 0, 0, 50 } };
-
-static const struct part accel[14] = { [0] = PART(init), [1] = PART(a_on),
-	[2] = PART(a_off), [3] = PART(a_data), [9] = PART(a_rate), [12] = PART(id) };
-static const struct part gyro[14] = { [0] = PART(init), [1] = PART(g_on),
-	[2] = PART(g_off), [3] = PART(g_data), [9] = PART(g_rate), [12] = PART(id) };
-/* bus, 400 kHz, address << 1, id, float scale, and three words not decoded */
-static const uint8_t accel_info[15] = { 0, 0x90, 1, 0, 0, 0xd0, 0x60,
-	0xa8, 0xe4, 0x1c, 0x3b, 8, 0, 7, 0 };
-static const uint8_t gyro_info[15] = { 0, 0x90, 1, 0, 0, 0xd0, 0x60,
-	0x78, 0x97, 0x8b, 0x3a, 0xd0, 7, 7, 0xfe };
-
-static void le32(uint8_t *p, uint32_t v)
-{
-	p[0] = v;
-	p[1] = v >> 8;
-	p[2] = v >> 16;
-	p[3] = v >> 24;
-}
-
-static int set_up(int sensor, const struct part *part, const uint8_t *info)
-{
-	uint8_t b[400] = "sprd-shub", ans[16];
-	int len = 184, first = 0;
-
-	le32(b + 12, 1);
-	memcpy(b + len, info, 15);
-	len += 15;
-	for (int i = 0; i < 14; i++) {
-		le32(b + 16 + i * 12, i);
-		le32(b + 20 + i * 12, first);
-		le32(b + 24 + i * 12, part[i].n);
-		first += part[i].n;
-		if (part[i].n)
-			memcpy(b + len, part[i].s, part[i].n * 4);
-		len += part[i].n * 4;
-	}
-	errno = 0;
-	if (send_cmd(sensor, RECIPE, b, len) ||
-	    wait_for(RESULT, ans, sizeof(ans), 2000) < 2 || ans[0] != RECIPE || ans[1])
-		return fail(sensor == GYRO ? "setting the gyro up" : "setting the accelerometer up");
-	return 0;
-}
-
 /* --- samples --- */
 
 /* Low and high registers: gyro X Y Z, accelerometer X Y Z. */
@@ -225,7 +153,7 @@ static int read_axes(int first, int count, uint8_t *val)
 
 		uint8_t d[6] = { READ, IMU_BUS, IMU_ADDR, reg[i], 0, 0xff };
 
-		len += frame(p + len, ALL, REGISTER, d, sizeof(d));
+		len += frame(p + len, ALL_SENSORS, REGISTER, d, sizeof(d));
 	}
 	if (write(hub, p, len) != len)
 		return -1;
@@ -356,33 +284,45 @@ int hall_open(int *closed)
 	return fail("no hall switch");
 }
 
+static int write_reg(uint8_t reg, uint8_t val)
+{
+	uint8_t d[6] = { WRITE, IMU_BUS, IMU_ADDR, reg, val, 0xff }, ans[8];
+
+	return send_cmd(ALL_SENSORS, REGISTER, d, sizeof(d)) ||
+	       wait_for(REGISTER, ans, sizeof(ans), 300) != 6 || !ans[5] ? -1 : 0;
+}
+
 int imu_start(void)
 {
-	uint8_t b[16], every[12] = { 0 };
+	uint8_t b[16];
 
 	if (open_hub())
 		return -1;
 	errno = 0;
-	if (send_cmd(ALL, VERSION, NULL, 0) || wait_for(VERSION, b, sizeof(b), 1000) < 0)
-		return fail("the CM4 does not answer (a reboot restores it)");
-	if (set_up(ACCEL, accel, accel_info) || set_up(GYRO, gyro, gyro_info))
-		return -1;
-	le32(every, 2500);	/* the chip's 400 Hz */
-	for (int i = 0; i < 2; i++) {
-		send_cmd(i ? GYRO : ACCEL, BATCH, every, sizeof(every));
-		send_cmd(i ? GYRO : ACCEL, ENABLE, NULL, 0);
+	if (send_cmd(ALL_SENSORS, VERSION, NULL, 0) ||
+	    wait_for(VERSION, b, sizeof(b), 1000) < 0) {
+		fail("the CM4 does not answer (a reboot or two restores it)");
+		goto out;
 	}
-	usleep(300000);
+	/* +-2000 deg/s and +-8 g, both at 400 Hz, then both on, low noise */
+	if (write_reg(0x20, 0x07) || write_reg(0x21, 0x27) || write_reg(0x1f, 0x0f)) {
+		fail("switching the sensor on");
+		goto out;
+	}
+	usleep(100000);
 	return 0;
+out:
+	ioctl(hub, RPMSG_DESTROY_EPT_IOCTL);
+	close(hub);
+	hub = -1;
+	return -1;
 }
 
 void imu_stop(void)
 {
 	if (hub < 0)
 		return;
-	send_cmd(GYRO, DISABLE, NULL, 0);
-	send_cmd(ACCEL, DISABLE, NULL, 0);
-	usleep(200000);
+	write_reg(0x1f, 0);
 	ioctl(hub, RPMSG_DESTROY_EPT_IOCTL);
 	close(hub);
 	hub = -1;

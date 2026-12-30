@@ -12,8 +12,9 @@
 struct conf {
 	struct lid_conf lid;
 	float gear, predict, catch_ms;
-	float coast_from, coast_ms, spin, spinup_ms;
-	float reveal, reveal_end, soft, grow;
+	float coast_from, coast_ms;
+	float latch_ms, latch_grip, seat, spin, spinup_ms;
+	float reveal_end, soft, grow;
 	float blur, shine;
 	float cover_turn, close_ms, hold_ms, fade_ms;
 	float wait_ms;
@@ -49,6 +50,7 @@ struct scene {
 	float lid_prev, behind;
 	enum lid_state prev;
 	int64_t t_prev, t_open;
+	float latched;		/* deg/s when the spindle caught it */
 	int engaged, settled;
 	float open_from;
 };

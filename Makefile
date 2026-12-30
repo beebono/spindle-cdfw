@@ -14,7 +14,9 @@ DEFCONFIG := spindle_rg-rotate_defconfig
 BR = $(MAKE) -C $(BR_DIR) O=$(OUT) BR2_EXTERNAL=$(CURDIR) BR2_DL_DIR=$(BUILD)/dl
 
 .PHONY: all flash
+# Buildroot does not notice changes in src/ by itself
 all: $(OUT)/.config
+	$(BR) spindle-rebuild
 	$(BR)
 
 $(BR_DIR):

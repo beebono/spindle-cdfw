@@ -247,11 +247,13 @@ static void press(int code)
 	conf_check();
 }
 
+#define PITCH	((SIZE - 30) / n_params)
+
 static void draw_panel(struct buf *b)
 {
 	char s[40];
 
-	for (int y = 8; y < 32 + n_params * 27; y++)
+	for (int y = 8; y < 28 + n_params * PITCH; y++)
 		for (int x = 48; x < 408; x++)
 			b->px[(size_t)y * b->stride + x] = 0x10121a;
 	for (int i = 0; i < n_params; i++) {
@@ -259,7 +261,7 @@ static void draw_panel(struct buf *b)
 
 		snprintf(s, sizeof(s), "%c%-11s%7g%s", i == chosen ? '>' : ' ', params[i].name,
 			 *params[i].v, *params[i].v == params[i].def ? "" : " :");
-		draw_text(b->px, b->stride, 60, 20 + i * 27, 4, c, s);
+		draw_text(b->px, b->stride, 60, 20 + i * PITCH, 4, c, s);
 	}
 }
 
@@ -390,7 +392,10 @@ int main(int argc, char **argv)
 			       l.angle, l.release, (l.t_state - began) / 1e3,
 			       l.canned ? " (made up)" : "", l.peak, frames, late, l.n - read_at,
 			       frames ? cost / 1e3 / frames : 0, worst / 1e3);
-		if (l.state == LID_OPENING && was != LID_OPENING) {
+		if (verbose && l.state == LID_CLOSED && was != LID_CLOSED)
+			printf("closed: since open %d frames, %d late, drawing %.1f ms, worst %.1f\n",
+			       frames, late, frames ? cost / 1e3 / frames : 0, worst / 1e3);
+		if (l.state != LID_CLOSED && l.state != was) {
 			began = l.t_state;
 			read_at = l.n;
 			frames = late = 0;

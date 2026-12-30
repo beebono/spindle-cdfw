@@ -21,10 +21,13 @@ const struct param params[] = {
 	  "share of the travel past which the disc can run on by itself; 1: only when open" },
 	{ "coast_ms", &conf.coast_ms, 600, 50, 50, 5000,
 	  "how slowly it then loses the speed the lid gave it" },
-	{ "spin", &conf.spin, 1.5, .25, 0, 8, "turns a second once open" },
-	{ "spinup_ms", &conf.spinup_ms, 300, 50, 20, 3000, "time to get to that" },
-	{ "reveal", &conf.reveal, 0, 1, 0, 1,
-	  "0: the cover shrinks to the middle; 1: it fades" },
+	{ "latch_ms", &conf.latch_ms, 120, 10, 1, 600,
+	  "once open: the spindle's catch, before the motor starts" },
+	{ "latch_grip", &conf.latch_grip, .85, .05, 0, 1,
+	  "share of the disc's speed that the catch takes" },
+	{ "seat", &conf.seat, .025, .005, 0, .1, "how far the disc drops as it seats" },
+	{ "spin", &conf.spin, 6, .5, 0, 8, "turns a second at the motor's full speed" },
+	{ "spinup_ms", &conf.spinup_ms, 900, 50, 20, 3000, "time to get to that" },
 	{ "reveal_end", &conf.reveal_end, .7, .05, .1, 1,
 	  "share of the travel at which the cover is gone" },
 	{ "soft", &conf.soft, 16, 4, 1, 120, "the shrinking cover's edge, pixels" },
@@ -34,7 +37,7 @@ const struct param params[] = {
 	{ "cover_turn", &conf.cover_turn, 90, 90, 0, 270,
 	  "turns the cover, deg clockwise; 90 is upright with the closed lid" },
 	{ "close_ms", &conf.close_ms, 80, 10, 1, 500, "the cover's return on closing" },
-	{ "hold_ms", &conf.hold_ms, 1200, 100, 0, 10000, "disc on show once open" },
+	{ "hold_ms", &conf.hold_ms, 750, 50, 0, 10000, "disc on show once open" },
 	{ "fade_ms", &conf.fade_ms, 300, 50, 1, 2000, "then its fade to the game" },
 	{ "travel", &conf.lid.travel, 85, 1, 45, 120, "the lid's full travel, deg" },
 	{ "open_at", &conf.lid.open_at, .8, .05, .5, 1,
@@ -174,9 +177,18 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 		float v;
 
 		if (l->state == LID_OPEN) {
-			float to = conf.spin * 360;
+			/* the catch brakes it, then the motor takes it up */
+			float ms, held;
 
-			v = to + (s->speed - to) * expf(-dt * 1000 / conf.spinup_ms);
+			if (s->prev != LID_OPEN) {
+				s->t_open = t;
+				s->open_from = p;
+				s->latched = s->speed;
+			}
+			ms = since_ms(t, s->t_open);
+			held = s->latched * (1 - conf.latch_grip * smooth(ms / conf.latch_ms));
+			v = held + (conf.spin * 360 - held) *
+			    smooth((ms - conf.latch_ms) / conf.spinup_ms);
 		} else {
 			v = s->speed * expf(-dt * 1000 / conf.coast_ms);
 		}
@@ -188,10 +200,6 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 	s->turn = fmodf(s->turn + way * d, 360);
 
 	if (l->state == LID_OPEN) {
-		if (s->prev != LID_OPEN) {
-			s->t_open = t;
-			s->open_from = p;
-		}
 		/* ease over what the angle fell short by */
 		p = s->open_from + (1 - s->open_from) * smooth(since_ms(t, s->t_open) / 150);
 		f->game = smooth((since_ms(t, s->t_open) - conf.hold_ms) / conf.fade_ms);
@@ -207,12 +215,14 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 	/* the lamp stays where it is in the room, the screen turns under it */
 	f->light = -p * conf.lid.travel;
 	f->scale = 1 - conf.grow * (1 - smooth(p));
-	if (conf.reveal < .5f) {
-		/* 509 px is the corner, plus the edge */
-		f->cover = (510 + conf.soft) * (1 - p / conf.reveal_end);
-		f->cover_a = f->cover > 0;
-	} else {
-		f->cover = 2 * SIZE;
-		f->cover_a = 1 - smooth(p / conf.reveal_end);
+	if (l->state == LID_OPEN) {
+		/* down onto the spindle with the catch, and slower back up */
+		float ms = since_ms(t, s->t_open) - conf.latch_ms;
+
+		f->scale -= conf.seat * (ms < 0 ? smooth(1 + ms / conf.latch_ms) :
+					 1 - smooth(ms / (2 * conf.latch_ms)));
 	}
+	/* the cover shrinks to the middle; 509 px is the corner, plus the edge */
+	f->cover = (510 + conf.soft) * (1 - p / conf.reveal_end);
+	f->cover_a = f->cover > 0;
 }
