@@ -29,7 +29,9 @@ const struct param params[] = {
 	{ "spin", &conf.spin, 6, .5, 0, 8, "turns a second at the motor's full speed" },
 	{ "spinup_ms", &conf.spinup_ms, 900, 50, 20, 3000, "time to get to that" },
 	{ "rumble", &conf.rumble, .7, .1, 0, 1,
-	  "vibration as the motor spins up, gone as the game comes; 0: none" },
+	  "vibration as the motor spins up; 0: none" },
+	{ "trail_ms", &conf.trail_ms, 1300, 100, 1, 5000,
+	  "its fade once the game comes, as if still spinning in there" },
 	{ "reveal_end", &conf.reveal_end, .7, .05, .1, 1,
 	  "share of the travel at which the cover is gone" },
 	{ "soft", &conf.soft, 16, 4, 1, 120, "the shrinking cover's edge, pixels" },
@@ -202,15 +204,20 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 	s->turn = fmodf(s->turn + way * d, 360);
 
 	if (l->state == LID_OPEN) {
+		float trail;
+
 		/* ease over what the angle fell short by */
 		p = s->open_from + (1 - s->open_from) * smooth(since_ms(t, s->t_open) / 150);
 		f->game = smooth((since_ms(t, s->t_open) - conf.hold_ms) / conf.fade_ms);
-		f->rumble = conf.rumble * (1 - f->game) *
+		/* down to a hum as the game comes, which trails off under it */
+		trail = fmaxf(0, 1 - fmaxf(0, since_ms(t, s->t_open) - conf.hold_ms) /
+				 conf.trail_ms);
+		f->rumble = conf.rumble * trail * (1 - .65f * f->game) *
 			    smooth((since_ms(t, s->t_open) - conf.latch_ms) / conf.spinup_ms);
 		if (p >= 1)
 			s->open_from = 1;
 		f->still = s->settled;
-		s->settled = f->game >= 1;
+		s->settled = f->game >= 1 && trail <= 0;
 	}
 	s->prev = l->state;
 

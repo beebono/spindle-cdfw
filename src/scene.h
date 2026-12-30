@@ -13,7 +13,7 @@ struct conf {
 	struct lid_conf lid;
 	float gear, predict, catch_ms;
 	float coast_from, coast_ms;
-	float latch_ms, latch_grip, seat, spin, spinup_ms, rumble;
+	float latch_ms, latch_grip, seat, spin, spinup_ms, rumble, trail_ms;
 	float reveal_end, soft, grow;
 	float blur, shine;
 	float cover_turn, close_ms, hold_ms, fade_ms;
