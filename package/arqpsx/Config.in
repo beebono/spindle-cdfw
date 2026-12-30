@@ -1,0 +1,7 @@
+config BR2_PACKAGE_ARQPSX
+	bool "arqpsx"
+	depends on BR2_INSTALL_LIBSTDCPP
+	help
+	  arqPSX, a PlayStation emulator, as a libretro core.
+
+	  https://github.com/Arqulation/arqPSX

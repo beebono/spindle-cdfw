@@ -56,7 +56,7 @@ int main(int argc, char **argv)
 			pick = atoi(argv[1]);
 			dir = argv[2];
 			argv += 3, argc -= 3;
-			draw_init(run);
+			draw_init(run, &(const struct art){ "REPLAY", 0, 1, 1 }, 1);
 		} else {
 			return 2;
 		}

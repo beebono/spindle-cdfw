@@ -22,13 +22,14 @@ all: $(OUT)/.config
 $(BR_DIR):
 	git clone --depth 1 -b $(BR_VERSION) $(BR_URL) $@
 
-$(OUT)/.config: configs/$(DEFCONFIG) | $(BR_DIR)
+CONFIGS := configs/$(DEFCONFIG) Config.in $(wildcard package/*/Config.in)
+$(OUT)/.config: $(CONFIGS) | $(BR_DIR)
 	$(BR) $(DEFCONFIG)
 
 flash:
 	board/rg-rotate/flash/flash.sh "$(PAC)" $(OUT)/images
 
-Makefile configs/$(DEFCONFIG): ;
+Makefile $(CONFIGS): ;
 
 %: $(OUT)/.config
 	$(BR) $@

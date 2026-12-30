@@ -8,9 +8,11 @@
  * The art is a placeholder made here; no real cover or disc is in the repo.
  */
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "core.h"
 #include "scene.h"
 
 /* The disc's table is kept small: reading it is what a frame's time goes on. */
@@ -21,13 +23,16 @@
 #define EDGE	344.f		/* the disc's radius, pixels: 60 mm */
 #define MM	(EDGE / 60)
 
-static uint64_t *disc;		/* running sums, 21 bits a channel */
+static uint64_t *discs[MAX_ART];	/* running sums, 21 bits a channel */
 static uint8_t gloss[RINGS];
 static uint8_t round_edge[RINGS];	/* rings to blend with the next one out */
 static uint8_t sheen[TURN];
 static uint32_t *where;		/* radius in 1/16 px << 16 | angle in 1/65536 turn */
-static uint32_t *cover, *upright, *game;
-static int cover_at = -1;	/* quarter turns "cover" is at */
+static uint32_t *covers[MAX_ART], *uprights[MAX_ART];
+static int cover_at = -1;	/* quarter turns "covers" are at */
+static const struct art *arts;
+static int n_art, doing;
+static void (*in_parallel)(void (*job)(int y0, int y1));
 
 static uint32_t rgb(float r, float g, float b)
 {
@@ -46,13 +51,34 @@ static col over(col a, col b, float k)
 	return (col){ mix(a.r, b.r, k), mix(a.g, b.g, k), mix(a.b, b.b, k) };
 }
 
-static const col ink = { .055f, .06f, .09f }, cream = { .93f, .89f, .80f },
-	red = { .86f, .22f, .16f }, teal = { .07f, .45f, .50f }, amber = { .95f, .66f, .18f };
+static const col ink = { .055f, .06f, .09f };
+static const struct { col paper, band, spot, bit; } palettes[] = {
+	{ { .93f, .89f, .80f }, { .07f, .45f, .50f }, { .86f, .22f, .16f }, { .95f, .66f, .18f } },
+	{ { .96f, .72f, .20f }, { .36f, .16f, .46f }, { .10f, .52f, .66f }, { .93f, .89f, .80f } },
+	{ { .20f, .22f, .27f }, { .80f, .24f, .14f }, { .95f, .66f, .18f }, { .93f, .89f, .80f } },
+	{ { .84f, .88f, .84f }, { .16f, .36f, .24f }, { .92f, .44f, .22f }, { .10f, .16f, .30f } },
+};
+#define PAL palettes[arts[doing].palette % 4]
+
+/* One square a disc of the set, this one's filled. */
+static col count(col c, float x, float y, float size)
+{
+	for (int i = 0; i < arts[doing].of; i++) {
+		float d = fmaxf(fabsf(x), fabsf(y - i * size * 2.6f)) - size;
+
+		if (arts[doing].of == 1 || i + 1 == arts[doing].number)
+			c = over(c, PAL.bit, in(d));
+		else
+			c = over(c, PAL.bit, in(fabsf(d + 2) - 2));
+	}
+	return c;
+}
 
 /* The print: x and y in pixels from the middle. Lopsided, so that every turn
  * of it is seen. */
 static col print(float x, float y)
 {
+	const col cream = PAL.paper, teal = PAL.band, red = PAL.spot;
 	col c = cream;
 
 	c = over(c, teal, in(y * .94f + x * .34f - 60) * in(-(y * .94f + x * .34f) - 40));
@@ -61,14 +87,13 @@ static col print(float x, float y)
 	for (int i = 0; i < 4; i++)	/* bars, where text would be */
 		c = over(c, ink, in(fabsf(y - 170 - i * 26) - 6) *
 			 in(fabsf(x + 40 + i * 14) - (130 - i * 24)));
-	c = over(c, amber, in(fabsf(x + 215) - 34) * in(fabsf(y + 95) - 34));
-	return c;
+	return count(c, x + 215, y + 95, 28);
 }
 
 static void make_disc(int y0, int y1)
 {
 	for (int i = y0 * RINGS / SIZE; i < y1 * RINGS / SIZE; i++) {
-		uint64_t *row = disc + (size_t)i * COLS, one[TURN];
+		uint64_t *row = discs[doing] + (size_t)i * COLS, one[TURN];
 		float r = i;
 		col back = { .02f, .022f, .03f };
 
@@ -101,54 +126,89 @@ static void make_disc(int y0, int y1)
 	}
 }
 
-static void make_rest(int y0, int y1)
+static void make_where(int y0, int y1)
 {
 	for (int y = y0; y < y1; y++)
 		for (int x = 0; x < SIZE; x++) {
 			float dx = x - (SIZE - 1) / 2.f, dy = y - (SIZE - 1) / 2.f;
 			float a = atan2f(dy, dx) / (2 * (float)M_PI);
-			uint32_t *w = &where[y * SIZE + x];
-			col c;
 
-			*w = (uint32_t)(hypotf(dx, dy) * 16 + .5f) << 16 |
-			     ((int)lrintf(a * 65536) & 0xffff);
-
-			/* the cover: the same picture, squared off */
-			c = over(teal, cream, in(-dy * .94f - dx * .34f + 40));
-			c = over(c, red, in(hypotf(dx - 120, dy + 120) - 170));
-			c = over(c, cream, in(fabsf(hypotf(dx - 120, dy + 120) - 125) - 4));
-			for (int i = 0; i < 3; i++)
-				c = over(c, ink, in(fabsf(dy - 215 - i * 36) - 9) *
-					 in(fabsf(dx + 100 + i * 25) - (190 - i * 25)));
-			c = over(c, amber, in(fabsf(dx + 250) - 50) * in(fabsf(dy + 250) - 50));
-			c = over(c, ink, in(300 - fmaxf(fabsf(dx), fabsf(dy)) + 48));
-			upright[y * SIZE + x] = rgb(c.r, c.g, c.b);
-
-			/* the game: a 4:3 stand-in */
-			float k = (fabsf(dy) < 270) * (1 - hypotf(dx, dy) / 900);
-
-			game[y * SIZE + x] = rgb(.10f * k, .16f * k, .30f * k);
+			where[y * SIZE + x] = (uint32_t)(hypotf(dx, dy) * 16 + .5f) << 16 |
+					      ((int)lrintf(a * 65536) & 0xffff);
 		}
 }
 
-void draw_init(void (*run)(void (*job)(int y0, int y1)))
+/* The cover: the disc's picture, squared off. */
+static void make_cover(int y0, int y1)
 {
-	disc = aligned_alloc(64, ((size_t)RINGS * COLS * 8 + 63) & ~63ul);
-	where = malloc(SIZE * SIZE * 4);
-	cover = malloc(SIZE * SIZE * 4);
-	upright = malloc(SIZE * SIZE * 4);
-	game = malloc(SIZE * SIZE * 4);
-	if (!disc || !where || !cover || !upright || !game)
+	const col cream = PAL.paper, teal = PAL.band, red = PAL.spot;
+
+	for (int y = y0; y < y1; y++)
+		for (int x = 0; x < SIZE; x++) {
+			float dx = x - (SIZE - 1) / 2.f, dy = y - (SIZE - 1) / 2.f;
+			col c;
+
+			c = over(teal, cream, in(-dy * .94f - dx * .34f + 40));
+			c = over(c, red, in(hypotf(dx - 120, dy + 120) - 170));
+			c = over(c, cream, in(fabsf(hypotf(dx - 120, dy + 120) - 125) - 4));
+			c = count(c, dx + 250, dy + 250, 34);
+			c = over(c, ink, in(300 - fmaxf(fabsf(dx), fabsf(dy)) + 48));
+			uprights[doing][y * SIZE + x] = rgb(c.r, c.g, c.b);
+		}
+}
+
+/* The title along the bottom, a line for every '|'. */
+static void write_title(void)
+{
+	const char *p = arts[doing].title;
+	/* dark on a light cover, light on a dark one */
+	const uint32_t text = PAL.paper.g > .5f ? rgb(ink.r, ink.g, ink.b) : rgb(.97f, .95f, .90f);
+	int lines = 1, y;
+
+	for (const char *q = p; *q; q++)
+		lines += *q == '|';
+	for (y = SIZE - 50 - lines * 62; ; y += 62) {
+		char part[40];
+		int n = strcspn(p, "|");
+
+		snprintf(part, sizeof(part), "%.*s", n, p);
+		draw_text(uprights[doing], SIZE, 56, y, 9, text, part);
+		if (!p[n])
+			break;
+		p += n + 1;
+	}
+}
+
+static void *room(size_t n)
+{
+	void *p = aligned_alloc(64, (n + 63) & ~63ul);
+
+	if (!p)
 		abort();
+	return p;
+}
+
+void draw_init(void (*run)(void (*job)(int y0, int y1)), const struct art *art, int n)
+{
+	in_parallel = run;
+	arts = art;
+	n_art = n;
+	where = room(SIZE * SIZE * 4);
 	for (int i = 0; i < TURN; i++) {
 		/* two opposite wedges of light, as on any disc */
 		float c = cosf(i * 2 * (float)M_PI / TURN);
 
 		sheen[i] = lrintf(255 * powf(c * c, 24));
 	}
-	run(make_disc);
-	run(make_rest);
-	draw_text(game, SIZE, 268, 340, 10, 0x8090b0, "GAME");
+	run(make_where);
+	for (doing = 0; doing < n; doing++) {
+		discs[doing] = room((size_t)RINGS * COLS * 8);
+		covers[doing] = room(SIZE * SIZE * 4);
+		uprights[doing] = room(SIZE * SIZE * 4);
+		run(make_disc);
+		run(make_cover);
+		write_title();
+	}
 }
 
 /* a to b by k of 256 */
@@ -161,20 +221,141 @@ static inline uint32_t blend(uint32_t a, uint32_t b, uint32_t k)
 	return (rb & 0xff00ff) | (g & 0x00ff00);
 }
 
-void draw_ready(void)
-{
-	int q = ((int)lrintf(conf.cover_turn / 90) % 4 + 4) % 4;
+/* --- the game's picture, scaled to 4:3 across the screen --- */
 
-	if (q == cover_at)
+static const struct picture *shown;
+static struct { uint16_t at, by; } across[SIZE];	/* pixel, and 256ths of the next */
+static int left, wide, top, tall;
+
+void draw_game(const struct picture *p)
+{
+	static int w;
+	static float aspect;
+
+	shown = p;
+	if (!p || !p->w || (p->w == w && p->aspect == aspect))
 		return;
-	cover_at = q;
-	for (int y = 0; y < SIZE; y++)
+	w = p->w;
+	aspect = p->aspect;
+	wide = aspect >= 1 ? SIZE : lrintf(SIZE * aspect);
+	tall = aspect >= 1 ? lrintf(SIZE / aspect) : SIZE;
+	left = (SIZE - wide) / 2;
+	top = (SIZE - tall) / 2;
+	for (int x = 0; x < wide; x++) {
+		float at = fmaxf(0, fminf(w - 1.001f, (x + .5f) * w / wide - .5f));
+
+		across[x].at = at;
+		across[x].by = (at - (int)at) * 256;
+	}
+}
+
+/* One line of the core's picture as XRGB8888. */
+static void source_line(int y, uint32_t *out)
+{
+	const uint8_t *row = shown->px + (size_t)y * shown->pitch;
+
+	if (shown->deep) {
+		memcpy(out, row, shown->w * 4);
+		return;
+	}
+	for (int x = 0; x < shown->w; x++) {
+		uint32_t p = ((const uint16_t *)row)[x];
+		uint32_t r = p >> 11, g = p >> 5 & 63, b = p & 31;
+
+		out[x] = (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
+	}
+}
+
+static inline uint32_t blend(uint32_t a, uint32_t b, uint32_t k);
+
+/* Screen row y of the game. "lines" keeps the two source lines between rows. */
+struct lines { int y[2]; uint32_t px[2][1024]; };
+static void game_row(int y, uint32_t *out, struct lines *l)
+{
+	uint32_t mixed[1024];
+	float at;
+	int y0, by;
+
+	if (!shown || !shown->w || y < top || y >= top + tall) {
+		memset(out, 0, SIZE * 4);
+		return;
+	}
+	at = fmaxf(0, fminf(shown->h - 1.001f, (y - top + .5f) * shown->h / tall - .5f));
+	y0 = at;
+	by = (at - y0) * 256;
+	for (int i = 0; i < 2; i++)
+		if (l->y[(y0 + i) & 1] != y0 + i) {
+			source_line(y0 + i, l->px[(y0 + i) & 1]);
+			l->y[(y0 + i) & 1] = y0 + i;
+		}
+	for (int x = 0; x < shown->w; x++)
+		mixed[x] = blend(l->px[y0 & 1][x], l->px[(y0 + 1) & 1][x], by);
+	memset(out, 0, left * 4);
+	for (int x = 0; x < wide; x++)
+		out[left + x] = blend(mixed[across[x].at], mixed[across[x].at + 1], across[x].by);
+	memset(out + left + wide, 0, (SIZE - left - wide) * 4);
+}
+
+/* --- the picker --- */
+
+static int quarter(void)
+{
+	return ((int)lrintf(conf.cover_turn / 90) % 4 + 4) % 4;
+}
+
+static void turn_covers(int y0, int y1)
+{
+	const uint32_t *from = uprights[doing];
+	uint32_t *to = covers[doing];
+
+	for (int y = y0; y < y1; y++)
 		for (int x = 0; x < SIZE; x++) {
 			const int fx = SIZE - 1 - x, fy = SIZE - 1 - y;
 			const int sx[] = { x, y, fx, fy }, sy[] = { y, fx, fy, x };
 
-			cover[y * SIZE + x] = upright[sy[q] * SIZE + sx[q]];
+			to[y * SIZE + x] = from[sy[cover_at] * SIZE + sx[cover_at]];
 		}
+}
+
+void draw_ready(void)
+{
+	if (quarter() == cover_at)
+		return;
+	cover_at = quarter();
+	for (doing = 0; doing < n_art; doing++)
+		in_parallel(turn_covers);
+}
+
+void draw_to_cover(float x, float y, float *u, float *v)
+{
+	const float us[] = { x, y, -x, -y }, vs[] = { y, -x, -y, x };
+
+	*u = us[quarter()];
+	*v = vs[quarter()];
+}
+
+void draw_slide(const struct slide *s, uint32_t *px, int stride, int y0, int y1)
+{
+	const float xs[] = { s->u, -s->v, -s->u, s->v }, ys[] = { s->v, s->u, -s->v, -s->u };
+	const int dx = lrintf(xs[quarter()]), dy = lrintf(ys[quarter()]);
+	/* the other one comes in from where this one leaves */
+	const int bx = dx ? dx - (dx > 0 ? 1 : -1) * (SIZE + GAP) : 0;
+	const int by = dy ? dy - (dy > 0 ? 1 : -1) * (SIZE + GAP) : 0;
+	const uint32_t back = rgb(.02f, .022f, .03f);
+
+	for (int y = y0; y < y1; y++) {
+		uint32_t *out = px + (size_t)y * stride;
+
+		for (int x = 0; x < SIZE; x++)
+			out[x] = back;
+		for (int i = 0; i < 2; i++) {
+			int n = i ? s->b : s->a, ox = i ? bx : dx, sy = y - (i ? by : dy);
+			int from = ox > 0 ? ox : 0, to = ox < 0 ? SIZE + ox : SIZE;
+
+			if (n >= 0 && sy >= 0 && sy < SIZE && to > from)
+				memcpy(out + from, covers[n] + sy * SIZE + from - ox, (to - from) * 4);
+		}
+	}
 }
 
 void draw_rows(const struct frame *f, uint32_t *px, int stride, int y0, int y1)
@@ -192,11 +373,21 @@ void draw_rows(const struct frame *f, uint32_t *px, int stride, int y0, int y1)
 	const int ca = lrintf(fmaxf(0, fminf(1, f->cover_a)) * 256);
 	const int rim = lrintf(fminf(4000, f->cover) * 16);
 	const int slope = lrintf(65536 / (fmaxf(1, conf.soft) * 16));
+	const uint64_t *disc = discs[f->art];
+	const uint32_t *cover = covers[f->art];
+	struct lines lines = { .y = { -1, -1 } };
+	uint32_t game[SIZE];
 
 	for (int y = y0; y < y1; y++) {
 		const uint32_t *wh = where + y * SIZE;
 		uint32_t *out = px + (size_t)y * stride;
 
+		if (ga)
+			game_row(y, game, &lines);
+		if (ga >= 256 && !ca) {
+			memcpy(out, game, sizeof(game));
+			continue;
+		}
 		for (int x = 0; x < SIZE; x++) {
 			uint32_t r = wh[x] >> 16, th = wh[x] & 0xffff, c = 0;
 			int k = ca ? ((rim - (int)r) * slope) >> 8 : 0;
@@ -232,7 +423,7 @@ void draw_rows(const struct frame *f, uint32_t *px, int stride, int y0, int y1)
 				    (B > 255 ? 255 : B);
 			}
 			if (k < 256 && ga)
-				c = blend(c, game[y * SIZE + x], ga);
+				c = blend(c, game[x], ga);
 			if (k)
 				c = blend(c, cover[y * SIZE + x], k);
 			out[x] = c;

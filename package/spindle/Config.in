@@ -1,6 +1,9 @@
 config BR2_PACKAGE_SPINDLE
 	bool "spindle"
+	depends on BR2_INSTALL_LIBSTDCPP
+	select BR2_PACKAGE_ALSA_LIB
+	select BR2_PACKAGE_ARQPSX
 	help
-	  The console's own programs, from src/: spin, milestone M3's disc
-	  that follows the lid, and fliplog, which logs the lid's gyro,
+	  The console's own programs, from src/: spindle, which is what it
+	  shows from boot on, and fliplog, which logs the lid's gyro,
 	  accelerometer and hall switch to CSV.

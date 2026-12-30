@@ -18,6 +18,7 @@ struct conf {
 	float blur, shine;
 	float cover_turn, close_ms, hold_ms, fade_ms;
 	float wait_ms;
+	float volume, game_rumble, swipe;
 };
 struct param {
 	const char *name;
@@ -42,6 +43,7 @@ struct frame {
 	float cover_a;		/* its opacity, 0..1 */
 	float game;		/* the game's opacity, 0..1 */
 	float rumble;		/* the vibration motor, 0..1 */
+	int art;		/* whose cover and disc */
 	int still;		/* same as the last one: no need to draw */
 };
 
@@ -50,7 +52,9 @@ struct scene {
 	float turn, speed;	/* deg, deg/s */
 	float lid_prev, behind;
 	enum lid_state prev;
-	int64_t t_prev, t_open;
+	int64_t t_prev, t_open, t_game;	/* t_game: its fade in began, or 0 */
+	int ready;		/* set by the caller: there is a game to show */
+	float game;
 	float latched;		/* deg/s when the spindle caught it */
 	int engaged, settled;
 	float open_from;
@@ -61,8 +65,19 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 		 struct frame *f);
 
 /* Drawing. draw_ready() before each frame, then rows y0 to y1 of a SIZE x SIZE XRGB8888 picture. */
-void draw_init(void (*run)(void (*job)(int y0, int y1)));
+#define MAX_ART 16
+struct art { const char *title; int palette, number, of; };	/* disc NUMBER of OF */
+void draw_init(void (*run)(void (*job)(int y0, int y1)), const struct art *art, int n);
+struct picture;
+void draw_game(const struct picture *p);	/* what the game's part shows */
 void draw_ready(void);
+/* The covers of A and B (or -1), slid by U or V pixels: right or down as the
+ * covers are held. */
+#define GAP 24		/* between two */
+struct slide { int a, b; float u, v; };
+void draw_slide(const struct slide *s, uint32_t *px, int stride, int y0, int y1);
+/* A touch, from the screen's directions to the covers' */
+void draw_to_cover(float x, float y, float *u, float *v);
 void draw_rows(const struct frame *f, uint32_t *px, int stride, int y0, int y1);
 void draw_text(uint32_t *px, int stride, int x, int y, int scale, uint32_t rgb,
 	       const char *s);

@@ -64,7 +64,7 @@ adapters have no DAC and do not work.
   gives nothing. `src/imu.c` reads the chip's registers through the CM4 instead.
 - USB audio is built in but untested, and nothing switches to it by itself.
 - An SD card put in after boot is not noticed.
-- The GPU's userspace is not in the image. `spin` draws with the CPU.
+- The GPU's userspace is not in the image. `spindle` draws with the CPU.
 
 There is no Wi-Fi or Bluetooth, on purpose: the drivers are not built and the
 module is never powered.
@@ -73,12 +73,16 @@ module is never powered.
 
 - `board/rg-rotate/`: device tree, kernel configuration and patches, first
   stage, root file system overlay, installer.
-- `src/`: the console's own programs. `spin` is the prototype of the disc that
-  follows the lid: run it over the serial port, open the lid, and Select shows
-  its settings, kept in `/games/spin.conf`. `fliplog` logs the lid's motion to
-  `/games/flips`. `make -C src replay` builds a tool for the computer that puts
-  such logs through the same lid tracker and animation.
-- `package/`: those programs, the SPL and ALSA's use-case profiles.
+- `src/`: the console's own programs. `spindle` is what it shows from boot on:
+  covers to swipe through with the lid closed (sideways for games, up and down
+  for the discs of one), a disc that follows the lid as it opens, and the game.
+  Closing the lid pauses and saves. The side button shows its settings, kept in
+  `/games/spindle.conf`; saves go to `/games/saves`, the log to
+  `/var/log/spindle.log`. Its two games are still named in `spindle.c`.
+  `fliplog` logs the lid's motion to `/games/flips`. `make -C src replay` builds
+  a tool for the computer that puts such logs through the same lid tracker and
+  animation.
+- `package/`: those programs, [arqPSX](https://github.com/Arqulation/arqPSX), the SPL and ALSA's use-case profiles.
 - `tools/flipreport.py`: reports what `fliplog`'s logs say, on the computer.
 
 The kernel patches are the Unisoc drivers mainline Linux 7.3.9 lacks, from

@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The console's one program. Its log is kept from one start to the next.
+LOG=/var/log/spindle.log
+
+case "$1" in
+start)
+	pidof spindle >/dev/null && exit 0
+	[ -f $LOG ] && mv $LOG $LOG.old
+	setsid spindle -v >$LOG 2>&1 </dev/null &
+	;;
+stop)
+	# it saves the game before it goes
+	killall spindle 2>/dev/null
+	i=0
+	while pidof spindle >/dev/null && [ $i -lt 30 ]; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	;;
+restart) $0 stop; $0 start ;;
+*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

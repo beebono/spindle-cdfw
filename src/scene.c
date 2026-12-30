@@ -53,6 +53,9 @@ const struct param params[] = {
 	{ "quiet_ms", &conf.lid.quiet_ms, 40, 10, 0, 200, "for this long" },
 	{ "canned_ms", &conf.lid.canned_ms, 350, 50, 50, 1000,
 	  "a made-up opening's length, if the gyro is silent" },
+	{ "volume", &conf.volume, 5, 1, 0, 17, "0 is silent, 3 dB a step; also the volume keys" },
+	{ "game_rumble", &conf.game_rumble, .8, .1, 0, 1, "how strongly the game may shake it" },
+	{ "swipe", &conf.swipe, 90, 10, 20, 400, "pixels that turn to the next cover" },
 	{ "wait_ms", &conf.wait_ms, 4, 1, 0, 14,
 	  "wait this long into a frame before reading the lid" },
 };
@@ -112,9 +115,11 @@ static float since_ms(int64_t t, int64_t t0)
 void scene_init(struct scene *s, const struct lid *l, int64_t t)
 {
 	memset(s, 0, sizeof(*s));
+	s->ready = 1;
 	s->prev = l->state;
 	s->t_prev = t;
 	s->t_open = t - 60000000;	/* found open: straight to the game */
+	s->t_game = l->state == LID_OPEN && s->ready ? s->t_open : 0;
 	s->open_from = 1;
 }
 
@@ -139,14 +144,15 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 		f->cover_a = s->settled ? 1 : a;
 		if (!s->settled) {
 			f->turn = s->turn;
-			f->game = smooth((since_ms(l->t_state, s->t_open) - conf.hold_ms) /
-					 conf.fade_ms) * (s->open_from >= 1);
+			f->game = s->game;
 			return;	/* "prev" stays, so that this runs to its end */
 		}
 		s->prev = LID_CLOSED;
 		s->turn = s->speed = s->lid_prev = 0;
 		s->engaged = 0;
 		s->open_from = 0;
+		s->t_game = 0;
+		s->game = 0;
 		return;
 	}
 
@@ -208,10 +214,12 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 
 		/* ease over what the angle fell short by */
 		p = s->open_from + (1 - s->open_from) * smooth(since_ms(t, s->t_open) / 150);
-		f->game = smooth((since_ms(t, s->t_open) - conf.hold_ms) / conf.fade_ms);
+		if (!s->t_game && s->ready && since_ms(t, s->t_open) >= conf.hold_ms)
+			s->t_game = t;
+		f->game = s->game = s->t_game ?
+			smooth((since_ms(t, s->t_game) + 1) / conf.fade_ms) : 0;
 		/* down to a hum as the game comes, which trails off under it */
-		trail = fmaxf(0, 1 - fmaxf(0, since_ms(t, s->t_open) - conf.hold_ms) /
-				 conf.trail_ms);
+		trail = s->t_game ? fmaxf(0, 1 - since_ms(t, s->t_game) / conf.trail_ms) : 1;
 		f->rumble = conf.rumble * trail * (1 - .65f * f->game) *
 			    smooth((since_ms(t, s->t_open) - conf.latch_ms) / conf.spinup_ms);
 		if (p >= 1)
