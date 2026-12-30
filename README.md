@@ -3,8 +3,10 @@
 Custom firmware for the Anbernic RG Rotate (Unisoc T618) that makes it one
 purpose-built object: a pocket PS1 whose swivel is the disc lid.
 
-**State:** a minimal bring-up image. It builds; it has not been run on a device
-yet. There is no frontend.
+**State:** bring-up. The first image boots on an RG Rotate: all eight cores, the
+panel, the pad, the battery, the sound card and both coprocessors come up. The
+motion sensors do not give data yet, and MTP and USB audio are untested on a
+device. There is no frontend.
 
 ## Build
 

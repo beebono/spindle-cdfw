@@ -1,0 +1,61 @@
+Subject: rpmsg: sprd: list sbuf devices before registering them
+
+With the client driver already loaded, its probe ran from
+rpmsg_register_device() and failed: "channel -1/-1/shub_main not found".
+---
+
+--- a/drivers/rpmsg/sprd_sipc_sbuf.c
++++ b/drivers/rpmsg/sprd_sipc_sbuf.c
+@@ -407,6 +407,15 @@
+ {
+ 	struct rpmsg_device *rpdev = to_rpmsg_device(dev);
+ 	struct sipc_sbuf_device *sdev = rpdev_to_sbuf_device(rpdev);
++	struct sipc_sbuf *sbuf = sdev->sbuf;
++	unsigned long flags;
++
++	/* Still listed only if registering the device failed. */
++	spin_lock_irqsave(&sbuf->buffer_sdev_lock, flags);
++	if (rcu_access_pointer(sbuf->buffers[rpdev->src].sdev) == sdev)
++		RCU_INIT_POINTER(sbuf->buffers[rpdev->src].sdev, NULL);
++	spin_unlock_irqrestore(&sbuf->buffer_sdev_lock, flags);
++	synchronize_rcu();
+ 
+ 	kfree(sdev);
+ }
+@@ -564,13 +573,11 @@
+ 		rpdev->dev.parent = &sbuf->dev;
+ 		rpdev->dev.release = sipc_sbuf_rpdev_release;
+ 
+-		ret = rpmsg_register_device(rpdev);
+-		if (ret) {
+-			dev_err(&sbuf->dev, "failed to register %d/%d\n", rx_id, tx_id);
+-			/* rpmsg_register_device calls put_device on error */
+-			continue;
+-		}
+-
++		/*
++		 * List it before registering it: a driver that is already
++		 * loaded probes from rpmsg_register_device(), and creating its
++		 * endpoint looks the device up here.
++		 */
+ 		spin_lock_irqsave(&sbuf->buffer_sdev_lock, flags);
+ 		if (rcu_access_pointer(sbuf->buffers[rx_id].sdev))
+ 			ret = -EEXIST;
+@@ -579,9 +586,16 @@
+ 		spin_unlock_irqrestore(&sbuf->buffer_sdev_lock, flags);
+ 
+ 		if (ret < 0) {
+-			device_unregister(&rpdev->dev);
++			kfree(sdev);
+ 			goto unregister;
+ 		}
++
++		ret = rpmsg_register_device(rpdev);
++		if (ret) {
++			dev_err(&sbuf->dev, "failed to register %d/%d\n", rx_id, tx_id);
++			/* rpmsg_register_device calls put_device on error */
++			continue;
++		}
+ 	}
+ 
+ 	ret = sipc_sbuf_create_ctrldev(sbuf);
