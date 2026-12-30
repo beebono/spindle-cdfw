@@ -30,7 +30,7 @@ const struct param params[] = {
 	{ "spinup_ms", &conf.spinup_ms, 900, 50, 20, 3000, "time to get to that" },
 	{ "rumble", &conf.rumble, .7, .1, 0, 1,
 	  "vibration as the motor spins up; 0: none" },
-	{ "trail_ms", &conf.trail_ms, 1300, 100, 1, 5000,
+	{ "trail_ms", &conf.trail_ms, 2300, 100, 1, 5000,
 	  "its fade once the game comes, as if still spinning in there" },
 	{ "reveal_end", &conf.reveal_end, .7, .05, .1, 1,
 	  "share of the travel at which the cover is gone" },
