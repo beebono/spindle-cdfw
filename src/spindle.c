@@ -32,6 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "art.h"
 #include "audio.h"
 #include "core.h"
 #include "imu.h"
@@ -46,23 +47,11 @@
 #define WORKERS	6		/* threads that draw, with the main one: on the small
 				 * cores, as the big ones run the game */
 
-/* M4: two games, by hand. A library comes with M5. */
-static const struct game games[] = {
-	{ "Rayman", 1, { "/games/Rayman.chd" } },
-	{ "Vigilante 8", 1, { "/games/Vigilante 8.chd" } },
-	/* with the first game as another disc, it opens that one's levels */
-	{ "Vigilante 8 - 2nd Offense", 2, { "/games/Vigilante 8 - 2nd Offense.chd",
-					    "/games/Vigilante 8.chd" } },
-};
-static const struct art art[] = {
-	{ "RAYMAN", 1, 1, 1 },
-	{ "VIGILANTE 8", 0, 1, 1 },
-	{ "VIGILANTE 8|2ND OFFENSE", 2, 1, 2 },
-	{ "OLD LEVELS|FOR 2ND OFFENSE", 3, 2, 2 },
-};
-#define GAMES (int)(sizeof(games) / sizeof(games[0]))
-#define ARTS (int)(sizeof(art) / sizeof(art[0]))
 #define SLICES	24		/* pieces of a picture they share out */
+
+/* where games are looked for: the console's own storage, then an SD card */
+static const char *const roots[] = { "/games", "/media/sd" };
+#define ROOTS (int)(sizeof(roots) / sizeof(roots[0]))
 
 static volatile sig_atomic_t stop;
 static void on_signal(int sig) { (void)sig; stop = 1; }
@@ -361,7 +350,9 @@ static void draw_panel(struct buf *b)
 
 /* --- the picker --- */
 
-static int game, disc[GAMES];	/* what is chosen */
+static struct library lib;
+static struct art *arts;	/* of every disc, in the library's order */
+static int game, *disc;		/* what is chosen: a game, and of each its disc */
 static struct {
 	int down, axis;		/* a finger; 1 along the games, 2 along the discs */
 	float x, y, x0, y0;	/* on the screen */
@@ -372,20 +363,131 @@ static struct {
 static int art_of(int g, int d)
 {
 	for (int i = 0; i < g; i++)
-		d += games[i].discs;
+		d += lib.game[i].discs;
 	return d;
 }
 
-/* The one before (-1) or after (1), or -1. */
-static int beside(int way)
+/* The disc some way from the chosen one, or -1. */
+static int beside(int games, int discs)
 {
-	int d = disc[game] + (pick.axis == 2 ? way : 0), g = game + (pick.axis == 1 ? way : 0);
+	int g = game + games, d;
 
-	if (g < 0 || g >= GAMES)
+	if (g < 0 || g >= lib.n)
 		return -1;
-	if (g != game)
-		d = disc[g];
-	return d < 0 || d >= games[g].discs ? -1 : art_of(g, d);
+	d = disc[g] + discs;
+	return d < 0 || d >= lib.game[g].discs ? -1 : art_of(g, d);
+}
+
+/* The one before (-1) or after (1), along the way it is being slid. */
+static int neighbour(int way)
+{
+	return pick.axis == 2 ? beside(0, way) : beside(way, 0);
+}
+
+/* Has the pictures ready that a swipe or two can bring up. */
+static void look_ahead(void)
+{
+	static const int near[][2] = { { 0, 0 }, { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
+				       { 2, 0 }, { -2, 0 } };
+	int ids[7], n = 0;
+
+	if (!lib.n) {
+		ids[n++] = 0;
+	} else {
+		for (int i = 0; i < 7; i++)
+			if ((ids[n] = beside(near[i][0], near[i][1])) >= 0)
+				n++;
+	}
+	art_focus(ids, n);
+}
+
+/* Look what is there. At the start, "first", goes to where it was left. */
+static void take_library(int first)
+{
+	static const char *const empty = "NO GAMES YET|COPY THEM OVER|BY USB";
+	struct library old = lib, found;
+	struct art *old_arts = arts;
+	int *old_disc = disc, was = game, n = 0;
+	int64_t newest = 0;
+
+	library_scan(&found, roots, ROOTS);
+	if (!first && found.n == old.n &&
+	    (!found.n || !memcmp(found.game, old.game, found.n * sizeof(*found.game)))) {
+		lib.stamp = found.stamp;
+		library_free(&found);
+		return;
+	}
+	for (int i = 0; i < found.n; i++)
+		n += found.game[i].discs;
+	arts = calloc(n + 1, sizeof(*arts));
+	disc = calloc(found.n + 1, sizeof(*disc));
+	if (!arts || !disc)
+		die("the library");
+	lib = found;
+	game = 0;
+	arts[0] = (struct art){ empty, 2, 1, 0, "", "" };
+	for (int i = 0, k = 0; i < lib.n; i++) {
+		const struct game *g = &lib.game[i];
+		unsigned int hash = 5381;
+		int64_t when = 0;
+		int d = core_last_disc(g, &when);
+
+		for (const char *p = g->name; *p; p++)
+			hash = hash * 33 ^ (unsigned char)*p;
+		if (first && d >= 0 && when > newest) {
+			newest = when;
+			game = i;
+		}
+		disc[i] = d < 0 ? 0 : d;
+		for (int j = 0; !first && j < old.n; j++)
+			if (!strcmp(old.game[j].name, g->name)) {
+				if (old_disc[j] < g->discs)
+					disc[i] = old_disc[j];
+				if (j == was)
+					game = i;
+			}
+		for (int j = 0; j < g->discs; j++)
+			arts[k++] = (struct art){ g->disc[j].title, hash >> 4, j + 1, g->discs,
+						  g->disc[j].cover, g->disc[j].label };
+	}
+	art_set(arts, n);
+	look_ahead();
+	library_free(&old);
+	free(old_arts);
+	free(old_disc);
+	fprintf(stderr, "library: %d games, %d discs\n", lib.n, n);
+}
+
+/* Files come over USB at any time: look again once they have settled. */
+static void watch_library(int64_t t)
+{
+	static uint64_t before;
+	static int64_t last;
+	uint64_t now;
+
+	if (t - last < 2000000)
+		return;
+	last = t;
+	now = library_stamp(roots, ROOTS);
+	if (now != lib.stamp && now == before)
+		take_library(0);
+	before = now;
+}
+
+/* What is shown in the game's place when there is none. */
+static const struct picture *message(const char *a, const char *b)
+{
+	static uint32_t px[540 * SIZE];
+	static struct picture p = { SIZE, 540, SIZE * 4, 1, 4 / 3.f, 0, (uint8_t *)px };
+	static const char *shown;
+
+	if (shown != a) {
+		shown = a;
+		memset(px, 0, sizeof(px));
+		draw_text(px, SIZE, (SIZE - (int)strlen(a) * 32) / 2, 220, 8, 0xc8ccd8, a);
+		draw_text(px, SIZE, (SIZE - (int)strlen(b) * 16) / 2, 300, 4, 0x70768a, b);
+	}
+	return &p;
 }
 
 static void pick_moved(void)
@@ -399,7 +501,7 @@ static void pick_moved(void)
 	if (!pick.axis)
 		return;
 	to = pick.axis == 1 ? u : v;
-	if (beside(to < 0 ? 1 : -1) < 0)
+	if (neighbour(to < 0 ? 1 : -1) < 0)
 		to *= .25f;		/* nothing there: it gives a little */
 	if (t > pick.t)
 		pick.speed += ((to - pick.at) / ((t - pick.t) / 1e6f) - pick.speed) * .5f;
@@ -412,7 +514,7 @@ static void pick_let_go(void)
 	int way = pick.at < 0 ? 1 : -1;
 
 	pick.down = 0;
-	if (!pick.axis || beside(way) < 0)
+	if (!pick.axis || neighbour(way) < 0)
 		return;
 	if (fabsf(pick.at) < conf.swipe && !(pick.speed * -way > 500 && fabsf(pick.at) > 20))
 		return;
@@ -421,6 +523,7 @@ static void pick_let_go(void)
 	else
 		disc[game] += way;
 	pick.at += way * (SIZE + GAP);	/* it is the chosen one that slides now */
+	look_ahead();
 }
 
 /* 1 while something moves. */
@@ -493,9 +596,9 @@ int main(int argc, char **argv)
 	struct pollfd in[INPUTS];
 	int closed, back = 1, gyro, redraw = 1, frames = 0, late = 0;
 	int64_t flipped = 0, checked = 0, cost = 0, worst = 0, began = 0, start = now_us();
-	int64_t newest = 0;
 	enum lid_state was;
-	unsigned int read_at = 0, pad = 0;
+	unsigned int read_at = 0, pad = 0, news = 0;
+	int quarter;
 	const char *so = getenv("SPINDLE_CORE");
 	struct scene scene;
 	struct stat st;
@@ -539,28 +642,20 @@ int main(int argc, char **argv)
 	sched_setaffinity(0, sizeof(cpus), &cpus);
 	for (int i = 1; i < WORKERS; i++)
 		pthread_create(&th, NULL, worker, NULL);
-	draw_init(run, art, ARTS);
+	draw_init(run);
+	art_start();
+	quarter = art_quarter();
+	take_library(1);
 	display_open();
 	rumble_start();
 
-	/* where it was left */
-	for (int i = 0; i < GAMES; i++) {
-		int64_t when = 0;
-		int d = core_last_disc(&games[i], &when);
-
-		disc[i] = d < 0 ? 0 : d;
-		if (d >= 0 && when > newest) {
-			newest = when;
-			game = i;
-		}
-	}
 	lid_init(&lid, &conf.lid, closed, now_us());
 	scene_init(&scene, &lid, now_us());
 	scene.ready = 0;
 	scene.t_game = 0;
 	was = lid.state;
-	if (!closed)
-		core_want(&games[game], disc[game]);
+	if (!closed && lib.n)
+		core_want(&lib.game[game], disc[game]);
 	gyro = !no_gyro && !imu_start() && !pthread_create(&th, NULL, watch_imu, NULL);
 	if (verbose)
 		printf("ready after %.1f s, gyro %s\n", (now_us() - start) / 1e6, gyro ? "on" : "missing");
@@ -569,7 +664,7 @@ int main(int argc, char **argv)
 		struct input_event ev;
 		struct lid l;
 		int64_t t, seen, wait;
-		int sliding = 0;
+		int sliding = 0, missing;
 
 		/* a touch into the frame, so the lid is read as late as may be;
 		 * in the game, until the core is likely done with this one */
@@ -596,8 +691,8 @@ int main(int argc, char **argv)
 			pick.at = 0;
 			if (ev.value)
 				panel = 0;
-			else
-				core_want(&games[game], disc[game]);
+			else if (lib.n)
+				core_want(&lib.game[game], disc[game]);
 		}
 		while (in[PAD].fd >= 0 && read(in[PAD].fd, &ev, sizeof(ev)) == sizeof(ev)) {
 			if (ev.type != EV_KEY)
@@ -667,12 +762,13 @@ int main(int argc, char **argv)
 		seen = flipped + period + period / 2;
 		if (seen < t)
 			seen = t + period;
-		scene.ready = core_ready();
+		missing = !lib.n || core_failed();
+		scene.ready = missing || core_ready();
 		scene_frame(&scene, &l, t, seen, &frame);
-		frame.art = art_of(game, disc[game]);
+		frame.art = art_get(lib.n ? art_of(game, disc[game]) : 0);
 
 		hurry(l.state == LID_OPENING || (l.state == LID_OPEN && frame.game < 1) || pick.down);
-		core_run(l.state != LID_CLOSED && scene.t_game);
+		core_run(l.state != LID_CLOSED && scene.t_game && !missing);
 		core_pad(panel || l.state == LID_CLOSED ? 0 : pad);
 		audio_level(conf.volume < 1 || l.state == LID_CLOSED ? 0 :
 			    frame.game * powf(10, (conf.volume - 17) * 3 / 20));
@@ -703,8 +799,20 @@ int main(int argc, char **argv)
 		}
 		was = l.state;
 
-		if (l.state == LID_CLOSED && scene.settled)
+		if (l.state == LID_CLOSED && scene.settled) {
 			sliding = pick_step(t);
+			if (!sliding && !pick.down)
+				watch_library(t);
+			if (quarter != art_quarter()) {
+				quarter = art_quarter();
+				art_set(arts, 0);
+				look_ahead();
+			}
+			if (news != art_news()) {
+				news = art_news();
+				redraw = 1;
+			}
+		}
 		if (l.state == LID_CLOSED && frame.still && !redraw && !sliding) {
 			/* a still picture: sleep until something happens */
 			flipped = 0;
@@ -713,11 +821,14 @@ int main(int argc, char **argv)
 		}
 		redraw = 0;
 		target = &bufs[back];
-		draw_ready();
-		draw_game(core_picture());
+		draw_game(!missing ? core_picture() :
+			  lib.n ? message("NO DISC", "THIS ONE CANNOT BE READ") :
+				  message("NO GAMES YET", "COPY THEM OVER BY USB"));
 		if (l.state == LID_CLOSED && scene.settled) {
+			int b = pick.at ? neighbour(pick.at < 0 ? 1 : -1) : -1;
+
+			slide.b = b < 0 ? NULL : art_get(b);
 			slide.a = frame.art;
-			slide.b = pick.at ? beside(pick.at < 0 ? 1 : -1) : -1;
 			slide.u = pick.axis == 1 ? pick.at : 0;
 			slide.v = pick.axis == 2 ? pick.at : 0;
 			run(slide_job);

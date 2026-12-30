@@ -58,6 +58,23 @@ Plugged into a computer, the console is two things at once:
 USB audio adapters with their own DAC are ALSA card 1. Passive USB-C to 3.5 mm
 adapters have no DAC and do not work.
 
+## Games
+
+Copy them into the Games folder over USB, or onto an SD card. The covers follow
+within a few seconds.
+
+| Put there | What it is |
+|---|---|
+| `Game.chd` (or `.cue`, `.ccd`, `.mds`, `.iso`, `.pbp`) | a game |
+| `Game/Game.cue` with its `.bin` files | the same; folders only keep things tidy |
+| `Game (Disc 1).chd`, `Game (Disc 2).chd` | one game of two discs |
+| `Game.m3u` | one game, of the discs it lists |
+| `boxart/Game.jpg` or `.png` | its cover |
+| `media/Game.jpg` or `.png` | its disc's label |
+
+A picture has the name of the game, or of one disc's file for that disc alone.
+"(USA)" and the like may differ. Without a picture there is a placeholder.
+
 ## Not there yet
 
 - The CM4 does not stream the motion sensor to Linux, so the kernel's driver for it
@@ -78,10 +95,10 @@ module is never powered.
   for the discs of one), a disc that follows the lid as it opens, and the game.
   Closing the lid pauses and saves. The side button shows its settings, and a
   way to restart the game; they are kept in `/games/spindle.conf`; saves go to `/games/saves`, the log to
-  `/var/log/spindle.log`. Its two games are still named in `spindle.c`.
+  `/var/log/spindle.log`.
   `fliplog` logs the lid's motion to `/games/flips`. `make -C src replay` builds
   a tool for the computer that puts such logs through the same lid tracker and
-  animation.
+  animation, and `tools/library-test.sh` checks which games are found in a folder.
 - `package/`: those programs, [arqPSX](https://github.com/Arqulation/arqPSX), the SPL and ALSA's use-case profiles.
 - `tools/flipreport.py`: reports what `fliplog`'s logs say, on the computer.
 

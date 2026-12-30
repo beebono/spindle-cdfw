@@ -1,0 +1,59 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Checks which games the library finds in a folder of empty files.
+set -e
+here=$(cd "$(dirname "$0")/.." && pwd)
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+make -s -C "$here/src" library-test CFLAGS="-O1 -g -fsanitize=address,undefined"
+mv "$here/src/library-test" "$t/run"
+g="$t/games"; mkdir -p "$g/boxart" "$g/media" "$g/saves"; cd "$g"
+
+# plain, with pictures in either kind and case
+touch Rayman.chd boxart/Rayman.JPG media/rayman.png
+# a folder that is one game, and one with games in it
+mkdir "Wip3out (Europe)"; touch "Wip3out (Europe)/Wip3out (Europe).cue" "Wip3out (Europe)/Wip3out (Europe) (Track 1).bin" boxart/Wip3out.png
+mkdir Racing; touch Racing/A.chd Racing/B.cue Racing/B.bin
+# sets by name: loose, in a folder, with a picture each, or one for all
+touch "Epic (USA) (Disc 2).chd" "Epic (USA) (Disc 1).chd" "boxart/Epic (USA).png" "media/Epic (USA) (Disc 1).png" "media/Epic (USA) (Disc 2).png"
+mkdir "Saga"; for i in 1 2 3; do touch "Saga/Saga - Disc $i.cue" "Saga/Saga - Disc $i.bin"; done
+touch "Tale (Disc 1 of 2) (Rev 1).chd" "Tale (Disc 2 of 2) (Rev 1).chd"
+# lists: of a set, and one that borrows another game's disc
+mkdir lists; touch "lists/Long (Disc 1).chd" "lists/Long (Disc 2).chd"
+printf '#EXTM3U\r\nlists/Long (Disc 1).chd\r\nlists/Long (Disc 2).chd\r\n' >"Long.m3u"
+touch "Car.chd" "Car 2.chd" boxart/Car.png; printf 'Car 2.chd\nCar.chd\ngone.chd\n' >"Car 2.m3u"
+# not games, or games twice
+touch notes.txt .hidden.chd "._Rayman.chd" loose.bin saves/Rayman.srm Rayman.iso "Discworld.cue" "Discworld.iso"
+
+cat >"$t/want" <<'W'
+A
+  1 Racing/A.chd [A] - -
+B
+  1 Racing/B.cue [B] - -
+Car
+  1 Car.chd [Car] boxart/Car.png -
+Car 2
+  1 Car 2.chd [Car 2] - -
+  2 Car.chd [Car] boxart/Car.png -
+Discworld
+  1 Discworld.cue [Discworld] - -
+Epic (USA)
+  1 Epic (USA) (Disc 1).chd [Epic] boxart/Epic (USA).png media/Epic (USA) (Disc 1).png
+  2 Epic (USA) (Disc 2).chd [Epic] boxart/Epic (USA).png media/Epic (USA) (Disc 2).png
+Long
+  1 lists/Long (Disc 1).chd [Long] - -
+  2 lists/Long (Disc 2).chd [Long] - -
+Rayman
+  1 Rayman.chd [Rayman] boxart/Rayman.JPG media/rayman.png
+Saga
+  1 Saga/Saga - Disc 1.cue [Saga] - -
+  2 Saga/Saga - Disc 2.cue [Saga] - -
+  3 Saga/Saga - Disc 3.cue [Saga] - -
+Tale (Rev 1)
+  1 Tale (Disc 1 of 2) (Rev 1).chd [Tale] - -
+  2 Tale (Disc 2 of 2) (Rev 1).chd [Tale] - -
+Wip3out (Europe)
+  1 Wip3out (Europe)/Wip3out (Europe).cue [Wip3out] boxart/Wip3out.png -
+W
+"$t/run" "$g" >"$t/got" 2>"$t/said"
+diff -u "$t/want" "$t/got" && echo "library: as it should be"
+mkdir "$t/empty"; test -z "$("$t/run" "$t/empty")"

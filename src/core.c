@@ -43,7 +43,9 @@ static pthread_t thread;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 /* under the lock */
+static struct game want_game, have_game;	/* what these two point at */
 static const struct game *want, *have;
+static int failed;
 static int want_disc, have_disc, want_run, running, restart, ticks, quit;
 static struct core_stats stats;
 
@@ -346,7 +348,7 @@ static void reset(void)
 /* "disc" is the one asked for, then the one that is in. */
 static int load(const struct game *g, int *disc, int *is_fresh)
 {
-	struct retro_game_info info = { .path = g->disc[0] };
+	struct retro_game_info info = { .path = g->disc[0].path };
 	struct retro_system_av_info av;
 	struct head h;
 	uint8_t *b;
@@ -354,10 +356,10 @@ static int load(const struct game *g, int *disc, int *is_fresh)
 	void *card;
 
 	if (g->discs > 1) {
-		char list[MAX_DISCS * 300] = "";
+		char list[MAX_DISCS * (PATH_LEN + 1)] = "";
 
 		for (int i = 0; i < g->discs; i++) {
-			strcat(list, g->disc[i]);
+			strcat(list, g->disc[i].path);
 			strcat(list, "\n");
 		}
 		info.path = file_of(g, "m3u");
@@ -428,8 +430,19 @@ static void one_frame(void)
 	pthread_mutex_unlock(&lock);
 }
 
+static int same(const struct game *a, const struct game *b)
+{
+	if (!a || !b || strcmp(a->name, b->name) || a->discs != b->discs)
+		return 0;
+	for (int i = 0; i < a->discs; i++)
+		if (strcmp(a->disc[i].path, b->disc[i].path))
+			return 0;
+	return 1;
+}
+
 static void *work(void *arg)
 {
+	static struct game next;
 	int since_card = 0;
 	cpu_set_t big;
 
@@ -443,18 +456,20 @@ static void *work(void *arg)
 
 	pthread_mutex_lock(&lock);
 	while (!quit) {
-		const struct game *g = want;
 		int disc = want_disc, run = want_run;
 
-		if (g && (g != have || disc != have_disc)) {
+		if (want && (!same(want, have) || disc != have_disc)) {
+			const struct game *g = &next;
+			int other = !same(want, have);
 			int now_disc = have_disc, is_fresh = 0, ok = 1;
 			int64_t t = now_us();
 
+			next = *want;
 			pthread_mutex_unlock(&lock);
 			if (running)
 				audio_pause();
 			running = 0;
-			if (g != have) {
+			if (other) {
 				unload();
 				now_disc = disc;
 				ok = !load(g, &now_disc, &is_fresh);
@@ -465,12 +480,14 @@ static void *work(void *arg)
 				!ok ? "failed" : is_fresh ? "started" : "resumed",
 				(now_us() - t) / 1e3);
 			pthread_mutex_lock(&lock);
-			have = ok ? g : NULL;
+			have_game = next;
+			have = ok ? &have_game : NULL;
 			have_disc = now_disc;
 			ticks = 0;
-			if (want == g && want_disc == disc && (!ok || now_disc != disc)) {
+			if (same(want, g) && want_disc == disc && (!ok || now_disc != disc)) {
 				/* no use in trying again: stay with what there is */
-				want = have;
+				failed = !ok;
+				want = ok ? want : NULL;
 				want_disc = have_disc;
 			}
 			continue;
@@ -566,8 +583,10 @@ void core_stop(void)
 void core_want(const struct game *g, int disc)
 {
 	pthread_mutex_lock(&lock);
-	want = g;
+	want_game = *g;
+	want = &want_game;
 	want_disc = disc;
+	failed = 0;
 	pthread_cond_signal(&changed);
 	pthread_mutex_unlock(&lock);
 }
@@ -577,7 +596,17 @@ int core_ready(void)
 	int r;
 
 	pthread_mutex_lock(&lock);
-	r = have && have == want && have_disc == want_disc;
+	r = have && same(have, want) && have_disc == want_disc;
+	pthread_mutex_unlock(&lock);
+	return r;
+}
+
+int core_failed(void)
+{
+	int r;
+
+	pthread_mutex_lock(&lock);
+	r = failed;
 	pthread_mutex_unlock(&lock);
 	return r;
 }

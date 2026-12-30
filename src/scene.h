@@ -3,6 +3,7 @@
 #define SCENE_H
 #include <stdint.h>
 
+#include "art.h"
 #include "lid.h"
 
 #define SIZE 720	/* the screen is square */
@@ -43,7 +44,7 @@ struct frame {
 	float cover_a;		/* its opacity, 0..1 */
 	float game;		/* the game's opacity, 0..1 */
 	float rumble;		/* the vibration motor, 0..1 */
-	int art;		/* whose cover and disc */
+	const struct slot *art;	/* whose cover and disc */
 	int still;		/* same as the last one: no need to draw */
 };
 
@@ -64,17 +65,14 @@ void scene_init(struct scene *s, const struct lid *l, int64_t t);
 void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 		 struct frame *f);
 
-/* Drawing. draw_ready() before each frame, then rows y0 to y1 of a SIZE x SIZE XRGB8888 picture. */
-#define MAX_ART 16
-struct art { const char *title; int palette, number, of; };	/* disc NUMBER of OF */
-void draw_init(void (*run)(void (*job)(int y0, int y1)), const struct art *art, int n);
+/* Drawing. Rows y0 to y1 of a SIZE x SIZE XRGB8888 picture. */
+void draw_init(void (*run)(void (*job)(int y0, int y1)));
 struct picture;
 void draw_game(const struct picture *p);	/* what the game's part shows */
-void draw_ready(void);
-/* The covers of A and B (or -1), slid by U or V pixels: right or down as the
+/* The covers of A and B (or NULL), slid by U or V pixels: right or down as the
  * covers are held. */
 #define GAP 24		/* between two */
-struct slide { int a, b; float u, v; };
+struct slide { const struct slot *a, *b; float u, v; };
 void draw_slide(const struct slide *s, uint32_t *px, int stride, int y0, int y1);
 /* A touch, from the screen's directions to the covers' */
 void draw_to_cover(float x, float y, float *u, float *v);

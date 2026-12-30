@@ -3,18 +3,13 @@
 #define CORE_H
 #include <stdint.h>
 
+#include "library.h"
+
 /*
  * The emulator, a libretro core, on a thread of its own, which makes every
  * call into it. The rest says what it wants and looks at the newest picture;
  * nothing here waits.
  */
-#define MAX_DISCS 4
-struct game {
-	const char *name;		/* also of its saves */
-	int discs;
-	const char *disc[MAX_DISCS];	/* images */
-};
-
 struct picture {
 	int w, h, pitch, deep;		/* deep: XRGB8888, else RGB565 */
 	float aspect;
@@ -26,9 +21,10 @@ int core_start(const char *so, const char *saves);
 void core_stop(void);			/* saves first */
 
 /* This disc of this game in the drive: resumes it, swapping if it was left on
- * another, or starts it from this one. */
+ * another, or starts it from this one. Keeps a copy of G. */
 void core_want(const struct game *g, int disc);
 int core_ready(void);			/* it is */
+int core_failed(void);			/* it cannot be */
 void core_run(int on);			/* off saves */
 void core_restart(void);		/* from the disc in the drive */
 void core_tick(int n);			/* the screen refreshed, N times */

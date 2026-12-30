@@ -28,7 +28,6 @@ static void ppm(const struct frame *f, const char *dir, int n)
 	char path[300];
 	FILE *o;
 
-	draw_ready();
 	draw_rows(f, px, SIZE, 0, SIZE);
 	snprintf(path, sizeof(path), "%s/%03d.ppm", dir, n);
 	o = fopen(path, "wb");
@@ -56,7 +55,8 @@ int main(int argc, char **argv)
 			pick = atoi(argv[1]);
 			dir = argv[2];
 			argv += 3, argc -= 3;
-			draw_init(run, &(const struct art){ "REPLAY", 0, 1, 1 }, 1);
+			draw_init(run);
+			art_start();
 		} else {
 			return 2;
 		}
@@ -97,7 +97,7 @@ int main(int argc, char **argv)
 				lid_tick(&lid, next);
 				scene_frame(&sc, &lid, next, next + DELAY_US, &f);
 				if (dir && openings == pick && shot < 200 && !f.still)
-					ppm(&f, dir, shot++);
+					(f.art = art_get(-1), ppm(&f, dir, shot++));
 				if (lid.state == LID_CLOSED)
 					continue;
 				back = fminf(back, f.turned * (conf.gear < 0 ? -1 : 1));
