@@ -362,8 +362,11 @@ static struct {
 	int from;		/* a letter skipped: the picture that leaves, else -1 */
 	struct { float to; int64_t t; } trace[8];	/* the finger, lately */
 	unsigned int traced;
-	float far, secs;	/* a long glide: its start and length */
+	float far, secs, lean;	/* a glide: how far, how long, how fast at first */
 	int64_t t;		/* and when it began */
+	float push;		/* the speed that sent them, forwards; pixels a second */
+	int goal;		/* where they were going when touched, in steps */
+	int64_t t_down;
 } pick = { .from = -1 };
 
 #define STEP	(SIZE + GAP)	/* from one cover to the next */
@@ -567,9 +570,15 @@ static void pick_catch(void)
 	look_ahead();
 }
 
-static void pick_touched(void)
+static void pick_touched(int64_t t)
 {
+	const int was = game, moving = pick.far && fabsf(pick.at) > 20 && pick.axis == 1;
+
+	/* swiping on before they stop builds up speed */
+	pick.push = moving ? pick.push * expf(-fmaxf(0, t - pick.t) / 400000.f) : 0;
 	pick_catch();
+	pick.goal = was - game;
+	pick.t_down = t;
 	pick.down = 1;
 	pick.caught = pick.at;
 	pick.x0 = pick.x;
@@ -612,40 +621,80 @@ static float pick_speed(int64_t t)
 	       (pick.trace[last % 8].t - pick.trace[i % 8].t);
 }
 
-/* Onwards to the next one, or past several after a hard flick. */
+/* The further one of two, going that way. */
+static int further(int way, int a, int b)
+{
+	return (a > b) == (way > 0) ? a : b;
+}
+
+/* Lets them glide to the chosen one's place, from SPEED forwards: as fast as
+ * the finger at first, so that nothing jumps, and ever slower towards the end. */
+static void pick_glide(float speed, int64_t t)
+{
+	const float far = fabsf(pick.at), most = .4f + .15f * far / STEP;
+
+	pick.far = pick.at;
+	pick.lean = 0;
+	pick.secs = .3f;
+	if (speed * pick.at > 0) {
+		speed = fabsf(speed);
+		pick.secs = fmaxf(.25f, fminf(most, 3 * far / speed));
+		pick.lean = fminf(3, speed * pick.secs / far);	/* more would overshoot */
+	}
+	pick.t = t;
+}
+
+/* Onwards to the next one, or past several: the faster the further. */
 static void pick_let_go(int64_t t, int verbose)
 {
-	float speed = pick_speed(t), p = -pick.at / STEP, moved;
-	int steps = 0, way = speed < 0 ? 1 : -1;
+	/* all forwards, and places in steps from the chosen one */
+	const float speed = -pick_speed(t), p = -pick.at / STEP, c = -pick.caught / STEP;
+	const int way = speed < 0 ? -1 : 1;
+	float moved, total = fabsf(speed);
+	int steps = 0;
 
 	pick.down = 0;
-	if (!pick.axis || !pick.traced)
+	if (!pick.axis || !pick.traced) {
+		pick.push = 0;
+		if (pick.at)
+			pick_glide(0, t);
 		return;
-	moved = fabsf(pick.trace[(pick.traced - 1) % 8].to);
-	if (moved > 20 && fabsf(speed) > 500) {
+	}
+	moved = -pick.trace[(pick.traced - 1) % 8].to;
+	if (fabsf(moved) > 20 && total > 500) {
+		int on = pick.push * way > 0 && t - pick.t_down < 300000;
+
 		steps = way > 0 ? ceilf(p) : floorf(p);
-		if (pick.axis == 1 && fabsf(speed) >= conf.flick)
-			steps += way * (1 + (int)((fabsf(speed) - conf.flick) / 1000));
-	} else if (moved > 20) {
-		steps = fabsf(p);
-		steps += (fabsf(p) - steps) * STEP >= conf.swipe;
-		steps = p < 0 ? -steps : steps;
+		if (on)
+			total = fminf(20000, total + fabsf(pick.push) * conf.build_up);
+		if (moved * way > 0)	/* and not a drag thrown back */
+			steps = further(way, steps, on ? pick.goal + way :
+					way > 0 ? (int)floorf(c) + 1 : (int)ceilf(c) - 1);
+		if (pick.axis == 1)
+			steps = further(way, steps, lrintf(p + way * powf(total / conf.flick, 1.74f)));
+		pick.push = way * total;
+	} else {
+		if (pick.caught) {
+			steps = lrintf(p);
+		} else {
+			steps = fabsf(p);
+			steps += (fabsf(p) - steps) * STEP >= conf.swipe;
+			steps = p < 0 ? -steps : steps;
+		}
+		pick.push = total = 0;
 	}
 	while (steps && along(steps) < 0)
 		steps += steps < 0 ? 1 : -1;
 	if (verbose)
-		printf("swipe: %.0f pixels, %.0f a second: %+d\n", moved, fabsf(speed), steps);
+		printf("swipe: %.0f pixels, %.0f a second, %.0f with the last: %+d\n",
+		       fabsf(moved), fabsf(speed), total, steps);
 	if (pick.axis == 1)
 		game += steps;
 	else
 		disc[game] += steps;
 	pick.at += steps * STEP;	/* it is the chosen one that slides now */
-	if (abs(steps) > 1) {
-		/* slowing down evenly from the finger's speed, to stop there */
-		pick.far = pick.at;
-		pick.secs = fmaxf(.35f, fminf(1.2f, 2 * fabsf(pick.at / speed)));
-		pick.t = now_us();
-	}
+	/* they have been under way since the finger was last seen */
+	pick_glide(way * total, fmaxf(pick.trace[(pick.traced - 1) % 8].t - t, -20000) + t);
 	look_ahead();
 }
 
@@ -681,9 +730,10 @@ static int pick_step(int64_t t)
 	if (pick.at == 0)
 		return 0;
 	if (pick.far) {
-		float left = 1 - fmaxf(0, t - pick.t) / 1e6f / pick.secs;
+		float x = fmaxf(0, t - pick.t) / 1e6f / pick.secs;
 
-		pick.at = left > 0 ? pick.far * left * left : 0;
+		pick.at = x >= 1 ? 0 : pick.far * (1 - x) * (1 - x) *
+			  (1 + 2 * x - pick.lean * x);
 	} else {
 		pick.at *= expf(-dt / .055f);
 	}
@@ -905,7 +955,7 @@ int main(int argc, char **argv)
 			}
 			t = ev.input_event_sec * 1000000LL + ev.input_event_usec;
 			if (begun)
-				pick_touched();
+				pick_touched(t);
 			if (pick.down && !ended)
 				pick_moved(t);
 			if (ended && pick.down)
@@ -977,7 +1027,7 @@ int main(int argc, char **argv)
 				watch_library(t);
 			if (quarter != art_quarter()) {
 				quarter = art_quarter();
-				art_set(arts, 0);
+				art_set(arts, art_of(lib.n, 0));
 				look_ahead();
 			}
 			if (news != art_news()) {

@@ -157,7 +157,12 @@ void draw_slide(const struct slide *s, uint32_t *px, int stride, int y0, int y1)
 			int ox = i ? bx : dx, sy = y - (i ? by : dy);
 			int from = ox > 0 ? ox : 0, to = ox < 0 ? SIZE + ox : SIZE;
 
-			if (art && sy >= 0 && sy < SIZE && to > from)
+			if (!art || sy < 0 || sy >= SIZE || to <= from)
+				continue;
+			if (art->small)
+				for (int x = from; x < to; x++)
+					out[x] = art->small[sy / 2 * SMALL + (x - ox) / 2];
+			else
 				memcpy(out + from, art->cover + sy * SIZE + from - ox, (to - from) * 4);
 		}
 	}
@@ -179,7 +184,7 @@ void draw_rows(const struct frame *f, uint32_t *px, int stride, int y0, int y1)
 	const int rim = lrintf(fminf(4000, f->cover) * 16);
 	const int slope = lrintf(65536 / (fmaxf(1, conf.soft) * 16));
 	const uint64_t *disc = f->art->disc;
-	const uint32_t *cover = f->art->cover;
+	const uint32_t *cover = f->art->cover, *small = f->art->small;
 	struct lines lines = { .y = { -1, -1 } };
 	uint32_t game[SIZE];
 
@@ -230,7 +235,8 @@ void draw_rows(const struct frame *f, uint32_t *px, int stride, int y0, int y1)
 			if (k < 256 && ga)
 				c = blend(c, game[x], ga);
 			if (k)
-				c = blend(c, cover[y * SIZE + x], k);
+				c = blend(c, small ? small[y / 2 * SMALL + x / 2] :
+					     cover[y * SIZE + x], k);
 			out[x] = c;
 		}
 	}

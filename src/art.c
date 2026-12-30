@@ -24,6 +24,7 @@
 #include "scene.h"
 
 #define SLOTS 10	/* about 9 MB each */
+#define SMALLS 250	/* half a MB each */
 
 uint8_t gloss[RINGS], round_edge[RINGS];
 
@@ -33,11 +34,13 @@ static pthread_cond_t changed = PTHREAD_COND_INITIALIZER, rested = PTHREAD_COND_
 static struct slot slots[SLOTS], blank;
 static int focus[SLOTS], n_focus, busy;
 static const struct art *arts;
+static int n_arts;		/* that get a small cover: all, or the first so many */
+static uint32_t *small[SMALLS];	/* by id, or NULL while not made */
 static unsigned int news;
 
 /* the thread's own */
 static float cosine[TURN], sine[TURN];
-static uint32_t *upright;
+static uint32_t *upright, *spare_cover;
 
 /* --- colours --- */
 
@@ -447,6 +450,34 @@ static struct slot *next_job(int *disc)
 	return NULL;
 }
 
+/* The nearest one without a small cover, once all else is done; or -1. */
+static int next_small(void)
+{
+	int from = n_focus ? focus[0] : 0;
+
+	for (int d = 0; d < n_arts; d++) {
+		if (from + d < n_arts && !small[from + d])
+			return from + d;
+		if (from - d >= 0 && from - d < n_arts && !small[from - d])
+			return from - d;
+	}
+	return -1;
+}
+
+static uint32_t *shrunk(const uint32_t *cover)
+{
+	uint32_t *out = room(SMALL * SMALL * 4);
+
+	for (int y = 0; y < SMALL; y++)
+		for (int x = 0; x < SMALL; x++) {
+			const uint32_t *p = cover + 2 * y * SIZE + 2 * x;
+
+			out[y * SMALL + x] = (p[0] >> 2 & 0x3f3f3f) + (p[1] >> 2 & 0x3f3f3f) +
+					     (p[SIZE] >> 2 & 0x3f3f3f) + (p[SIZE + 1] >> 2 & 0x3f3f3f);
+		}
+	return out;
+}
+
 static void *work(void *arg)
 {
 	(void)arg;
@@ -457,6 +488,20 @@ static void *work(void *arg)
 		struct slot *s = next_job(&disc);
 		struct art a;
 
+		if (!s && next_small() >= 0) {
+			struct slot own = { .cover = spare_cover };
+			int id = next_small();
+			uint32_t *made;
+
+			busy = 1;
+			a = arts[id];
+			pthread_mutex_unlock(&lock);
+			make_cover(&own, &a, q);
+			made = shrunk(own.cover);
+			pthread_mutex_lock(&lock);
+			small[id] = made;
+			continue;
+		}
 		if (!s) {
 			busy = 0;
 			pthread_cond_signal(&rested);
@@ -466,11 +511,19 @@ static void *work(void *arg)
 		busy = 1;
 		a = arts[s->id];
 		pthread_mutex_unlock(&lock);
-		if (disc)
+		uint32_t *made = NULL;
+
+		if (disc) {
 			make_disc(s, &a);
-		else
+		} else {
 			make_cover(s, &a, q);
+			made = shrunk(s->cover);
+		}
 		pthread_mutex_lock(&lock);
+		if (made && s->id < n_arts && !small[s->id])
+			small[s->id] = made;
+		else
+			free(made);
 		/* the slot is this one's still: only this thread gives them away */
 		if (disc)
 			s->has_disc = 1;
@@ -499,6 +552,7 @@ void art_start(void)
 			   i < 21 * MM || i > 58.5f * MM ? 150 : 70;
 	}
 	upright = room(SIZE * SIZE * 4);
+	spare_cover = room(SIZE * SIZE * 4);
 	for (int i = 0; i < SLOTS; i++)
 		fill(&slots[i]);
 	fill(&blank);
@@ -511,11 +565,15 @@ void art_start(void)
 void art_set(const struct art *a, int n)
 {
 	pthread_mutex_lock(&lock);
-	n_focus = 0;
+	n_focus = n_arts = 0;
 	while (busy)		/* at most one picture's time */
 		pthread_cond_wait(&rested, &lock);
 	arts = a;
-	(void)n;
+	n_arts = n < SMALLS ? n : SMALLS;
+	for (int i = 0; i < SMALLS; i++) {
+		free(small[i]);
+		small[i] = NULL;
+	}
 	for (int i = 0; i < SLOTS; i++)
 		slots[i].id = -1;
 	news++;
@@ -544,11 +602,16 @@ const struct slot *art_get(int id)
 	struct slot *out = &seen[turn++ & 3];
 
 	*out = blank;
+	out->small = NULL;
 	pthread_mutex_lock(&lock);
+	if (id >= 0 && id < SMALLS)
+		out->small = small[id];
 	for (int i = 0; i < SLOTS && id >= 0; i++)
 		if (slots[i].id == id) {
-			if (slots[i].has_cover)
+			if (slots[i].has_cover) {
 				out->cover = slots[i].cover;
+				out->small = NULL;
+			}
 			if (slots[i].has_disc)
 				out->disc = slots[i].disc;
 		}

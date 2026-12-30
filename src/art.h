@@ -18,6 +18,8 @@
 #define EDGE	344.f		/* the disc's radius, pixels: 60 mm */
 #define MM	(EDGE / 60)
 
+#define SMALL	360		/* half the screen */
+
 struct art {
 	const char *title;
 	int palette, number, of;	/* the placeholder's; disc NUMBER of OF */
@@ -26,6 +28,7 @@ struct art {
 struct slot {
 	int id;
 	uint32_t *cover;	/* turned as the screen needs it */
+	const uint32_t *small;	/* in its place, SMALL a side, till that is ready; or NULL */
 	uint64_t *disc;		/* running sums, 21 bits a channel */
 	int has_cover, has_disc;
 };
@@ -34,7 +37,7 @@ extern uint8_t gloss[RINGS];		/* how much light each ring takes */
 extern uint8_t round_edge[RINGS];	/* rings to blend with the next one out */
 
 void art_start(void);
-/* What the ids stand for from here on. The strings stay the caller's, until
+/* What the ids stand for from here on, 0 to n - 1. The strings stay the caller's, until
  * the next call returns. */
 void art_set(const struct art *arts, int n);
 /* The ids to have ready, the most urgent first. None of them goes away. */

@@ -19,7 +19,7 @@ struct conf {
 	float blur, shine;
 	float cover_turn, close_ms, hold_ms, fade_ms;
 	float wait_ms;
-	float volume, game_rumble, swipe, flick;
+	float volume, game_rumble, swipe, flick, build_up;
 };
 struct param {
 	const char *name;

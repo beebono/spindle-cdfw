@@ -56,8 +56,10 @@ const struct param params[] = {
 	{ "volume", &conf.volume, 5, 1, 0, 17, "0 is silent, 3 dB a step; also the volume keys" },
 	{ "game_rumble", &conf.game_rumble, .8, .1, 0, 1, "how strongly the game may shake it" },
 	{ "swipe", &conf.swipe, 90, 10, 20, 400, "pixels that turn to the next cover" },
-	{ "flick", &conf.flick, 3000, 250, 1000, 9000,
-	  "pixels a second that skip one more, and one each 1000 above" },
+	{ "flick", &conf.flick, 5250, 250, 1000, 9000,
+	  "pixels a second that carry a swipe on to a second game; faster goes further" },
+	{ "build_up", &conf.build_up, 1, .1, 0, 2,
+	  "speed kept when swiping on before the covers stop; 0: none" },
 	{ "wait_ms", &conf.wait_ms, 4, 1, 0, 14,
 	  "wait this long into a frame before reading the lid" },
 };
