@@ -1,3 +1,3 @@
 source "$BR2_EXTERNAL_SPINDLE_PATH/package/alsa-ucm-conf/Config.in"
-source "$BR2_EXTERNAL_SPINDLE_PATH/package/fliplog/Config.in"
+source "$BR2_EXTERNAL_SPINDLE_PATH/package/spindle/Config.in"
 source "$BR2_EXTERNAL_SPINDLE_PATH/package/ums512-spl/Config.in"

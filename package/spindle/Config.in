@@ -1,0 +1,6 @@
+config BR2_PACKAGE_SPINDLE
+	bool "spindle"
+	help
+	  The console's own programs, from src/: spin, milestone M3's disc
+	  that follows the lid, and fliplog, which logs the lid's gyro,
+	  accelerometer and hall switch to CSV.

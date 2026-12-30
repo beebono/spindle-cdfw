@@ -61,10 +61,10 @@ adapters have no DAC and do not work.
 ## Not there yet
 
 - The CM4 does not stream the motion sensor to Linux, so the kernel's driver for it
-  gives nothing. `fliplog` reads the chip's registers through the CM4 instead.
+  gives nothing. `src/imu.c` reads the chip's registers through the CM4 instead.
 - USB audio is built in but untested, and nothing switches to it by itself.
 - An SD card put in after boot is not noticed.
-- The GPU's userspace is not in the image.
+- The GPU's userspace is not in the image. `spin` draws with the CPU.
 
 There is no Wi-Fi or Bluetooth, on purpose: the drivers are not built and the
 module is never powered.
@@ -73,7 +73,12 @@ module is never powered.
 
 - `board/rg-rotate/`: device tree, kernel configuration and patches, first
   stage, root file system overlay, installer.
-- `package/`: `fliplog` (logs the lid's motion to `/games/flips`), the SPL and ALSA's use-case profiles.
+- `src/`: the console's own programs. `spin` is the prototype of the disc that
+  follows the lid: run it over the serial port, open the lid, and Select shows
+  its settings, kept in `/games/spin.conf`. `fliplog` logs the lid's motion to
+  `/games/flips`. `make -C src replay` builds a tool for the computer that puts
+  such logs through the same lid tracker and animation.
+- `package/`: those programs, the SPL and ALSA's use-case profiles.
 - `tools/flipreport.py`: reports what `fliplog`'s logs say, on the computer.
 
 The kernel patches are the Unisoc drivers mainline Linux 7.3.9 lacks, from
