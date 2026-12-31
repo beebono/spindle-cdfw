@@ -18,7 +18,11 @@ int audio_unplugged(void);			/* they were pulled out: 1, once; the music has sto
 void audio_level(float level, int phones);	/* 0..1, from any thread */
 void audio_music(int on, int fade_ms);		/* takes it from music_read() */
 void audio_music_level(float level, int phones);
-int audio_feed(void);				/* while there is no game: 0 if there is nothing to do */
+/* Music only, and nobody to notice: works in bursts a sixth of a second apart, so that
+ * the processor sleeps in between. */
+void audio_drowsy(int on);
+int audio_feed(void);				/* while there is no game: 0 if there is nothing to do, or
+				 * else in how many ms it is to be called again */
 int audio_gaps(void);				/* times it ran dry in the game; resets */
 int audio_music_gaps(void);			/* or in the music alone */
 #endif

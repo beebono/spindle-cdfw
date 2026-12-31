@@ -433,7 +433,8 @@ int music_read(int16_t *lr, int frames)
 		want_from = 0;
 		n = -1;
 	}
-	if (put - got < RING - 16 * SECTOR)
+	/* in one go, not a little each time: that lets the processor sleep */
+	if (put - got < RING / 2 || want_track >= 0)
 		pthread_cond_signal(&changed);
 	pthread_mutex_unlock(&lock);
 	return n;
@@ -560,10 +561,10 @@ static void *feeder(void *arg)
 {
 	(void)arg;
 	for (;;) {
-		int on = audio_feed();
+		int ms = audio_feed();
 
-		usleep(5000);
-		if (on)
+		usleep(ms ? ms * 1000 : 5000);
+		if (ms)
 			continue;
 		pthread_mutex_lock(&lock);
 		while (!playing)

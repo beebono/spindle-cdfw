@@ -19,6 +19,7 @@ static int phones;			/* what is open is a USB card */
 static int unplugged;
 static int channels, playing, gaps, music_gaps;
 static int in_game;			/* it does the writing */
+static int drowsy;
 static snd_pcm_uframes_t size = 8192;	/* of the buffer; as asked, then as given */
 static snd_pcm_t *old;			/* to be closed */
 static double step = 44100. / RATE;	/* input frames an output frame */
@@ -376,17 +377,24 @@ static void finish(void)
 	playing = 0;
 }
 
+void audio_drowsy(int on)
+{
+	pthread_mutex_lock(&lock);
+	drowsy = on;
+	pthread_mutex_unlock(&lock);
+}
+
 int audio_feed(void)
 {
-	int16_t out[LEVEL * 2];
+	static int16_t out[8192 * 2];
 	snd_pcm_sframes_t room;
-	int on, n = 0;
+	int on, n = 0, again = 5;
 
 	pthread_mutex_lock(&lock);
 	on = musical();
 	if (in_game || (!on && !playing)) {
 		pthread_mutex_unlock(&lock);
-		return on;
+		return on ? again : 0;
 	}
 	if (!on) {
 		finish();
@@ -396,7 +404,9 @@ int audio_feed(void)
 		room = pcm ? snd_pcm_avail(pcm) : 0;
 		if (room < 0)		/* it ran dry: push() sees to that */
 			room = size;
-		for (long k = LEVEL - ((long)size - room); pcm && k > 0; k--) {
+		/* all but a little: the level only matters to a game's timing */
+		for (long k = (drowsy ? (long)(size < 8192 ? size : 8192) - 480 : LEVEL) -
+			      ((long)size - room); pcm && k > 0; k--) {
 			float v[2] = { 0, 0 };
 
 			add_music(v);
@@ -404,9 +414,11 @@ int audio_feed(void)
 		}
 		if (n)
 			push(out, n / channels);
+		if (drowsy)
+			again = 110;
 	}
 	pthread_mutex_unlock(&lock);
-	return 1;
+	return again;
 }
 
 void audio_music(int on, int fade_ms)

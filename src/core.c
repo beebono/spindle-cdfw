@@ -514,6 +514,8 @@ static void *work(void *arg)
 			continue;
 		}
 		if (!running) {
+			/* they may have been away, and that is forgotten then */
+			sched_setaffinity(0, sizeof(big), &big);
 			running = 1;
 			ticks = 0;
 		}

@@ -108,7 +108,7 @@ Opening the lid plays an album or a disc, and it goes on with the lid closed.
 | Repeat: off, the song (a loop), everything played (an A in it) | Triangle | |
 | Look for another disc | | swipe the disc away |
 
-For the pocket, press the power button with the lid closed: the screen goes dark, the
+For the pocket, press the power button with the lid closed: the display goes off, the
 music plays on and every other button is ignored. Press it again and slide the handle all
 the way along to unlock, or open the lid. The volume keys work while it asks for that.
 

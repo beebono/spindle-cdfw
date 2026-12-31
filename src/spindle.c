@@ -158,6 +158,8 @@ static struct buf { uint32_t fb, *px; int stride; } bufs[2];
 static int card;
 static uint32_t crtc;
 static int64_t period = 16593;
+static struct drm_mode_crtc screen;	/* what it is set to while it is on */
+static uint32_t screen_conn;
 
 static void display_open(void)
 {
@@ -208,6 +210,26 @@ static void display_open(void)
 	set.mode = modes[0];
 	if (ioctl(card, DRM_IOCTL_MODE_SETCRTC, &set))
 		die("the display is in use");
+	screen = set;
+	screen_conn = conns[0];
+	screen.set_connectors_ptr = (uintptr_t)&screen_conn;
+}
+
+/* All of it, not just its light. Coming back on takes a third of a second. */
+static void display_power(int on)
+{
+	static int off;
+	struct drm_mode_crtc none = { .crtc_id = crtc };
+
+	if (off == !on)
+		return;
+	if (ioctl(card, DRM_IOCTL_MODE_SETCRTC, on ? &screen : &none)) {
+		perror("the display's power");
+		if (on)
+			die("the display does not come back");
+		return;
+	}
+	off = !on;
 }
 
 /* Show it at the next refresh, wait for that, and return when it was. */
@@ -233,6 +255,78 @@ static int64_t show(struct buf *b)
 static struct lid lid;
 static pthread_mutex_t lid_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* Locked, with the music playing on: nobody looks and little is to be done. The sensor's
+ * readings alone take 40 mA. Both threads below follow this in their own time. */
+static int asleep;
+static int64_t woke;
+static pthread_mutex_t night = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t dawn = PTHREAD_COND_INITIALIZER;
+
+static void sleep_deeper(int on)
+{
+	pthread_mutex_lock(&night);
+	if (on != asleep) {
+		asleep = on;
+		if (!on)
+			woke = now_us();
+		pthread_cond_broadcast(&dawn);
+	}
+	pthread_mutex_unlock(&night);
+	audio_drowsy(on);
+}
+
+static void cores(int on)
+{
+	for (int i = 2; i < 8; i++) {
+		char path[60];
+		FILE *f;
+
+		snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/online", i);
+		f = fopen(path, "w");
+		if (f) {
+			fprintf(f, "%d", on);
+			fclose(f);
+		}
+	}
+}
+
+/* All but two of the cores go. It takes too long for the main thread. */
+static void *watch_cores(void *arg)
+{
+	int off = 0;
+
+	(void)arg;
+	pthread_mutex_lock(&night);
+	for (;;) {
+		if (off == asleep) {
+			pthread_cond_wait(&dawn, &night);
+			continue;
+		}
+		off = asleep;
+		pthread_mutex_unlock(&night);
+		cores(!off);
+		pthread_mutex_lock(&night);
+	}
+	return NULL;
+}
+
+/* For the gyro's thread: 1 if the night has passed. */
+static int slept(void)
+{
+	int was;
+
+	pthread_mutex_lock(&night);
+	was = asleep;
+	if (was)
+		imu_stop();
+	while (asleep && !stop)
+		pthread_cond_wait(&dawn, &night);
+	pthread_mutex_unlock(&night);
+	if (was && !stop)
+		imu_start();
+	return was;
+}
+
 static void *watch_imu(void *arg)
 {
 	int bad = 0;		/* readings missed in a row */
@@ -243,6 +337,10 @@ static void *watch_imu(void *arg)
 		int64_t t;
 		int tries;
 
+		if (slept()) {
+			bad = 0;
+			continue;
+		}
 		if (imu_sample(GYRO_Z, 1, &z, &t, &tries)) {
 			/* openings are made up for as long as it is silent */
 			if (++bad == 20)
@@ -1101,6 +1199,8 @@ int main(int argc, char **argv)
 	draw_init(run);
 	art_start();
 	quarter = art_quarter();
+	cores(1);		/* had it been killed in the dark */
+	pthread_create(&th, NULL, watch_cores, NULL);
 	music_start();
 	take_library(1);
 	display_open();
@@ -1161,6 +1261,8 @@ int main(int argc, char **argv)
 			pthread_mutex_lock(&lid_lock);
 			lid_hall(&lid, ev.input_event_sec * 1000000LL + ev.input_event_usec,
 				 ev.value);
+			if (!ev.value && (asleep || now_us() - woke < 1000000))
+				lid_blind(&lid, now_us());
 			pthread_mutex_unlock(&lid_lock);
 			redraw = 1;
 			pick_catch();	/* what is seen is what is opened */
@@ -1376,6 +1478,10 @@ int main(int argc, char **argv)
 		if (menu_step(l.state == LID_OPEN && !missing && !is_music(game) && core_ready(),
 			      l.state == LID_CLOSED, mode != GAMES, audio_phones(), t))
 			core_restart();
+		if (juke_held() != JUKE_DARK) {
+			display_power(1);
+			sleep_deeper(0);
+		}
 		backlight(juke_held() == JUKE_DARK ? 0 : juke_held() == JUKE_ASKS ?
 			  fminf(20, conf.brightness) : conf.brightness);
 		/* what was pressed in the menu is not for the game, until let go */
@@ -1449,8 +1555,13 @@ int main(int argc, char **argv)
 			weighed = t;
 		}
 		if (juke_held() == JUKE_DARK) {
+			const float left = tune.len - tune.pos;
+
+			display_power(0);
+			sleep_deeper(1);
 			flipped = 0;
-			poll(in, INPUTS, 200);
+			/* on time for what comes after the song */
+			poll(in, INPUTS, due != NOT_DUE ? 10 : !tune.playing || left > 3 ? 1000 : 50);
 			continue;
 		}
 		if (l.state == LID_CLOSED && frame.still && !redraw && !sliding &&
@@ -1493,6 +1604,9 @@ int main(int argc, char **argv)
 		back = !back;
 	}
 	conf_keep(1);
+	sleep_deeper(0);
+	cores(1);
+	display_power(1);
 	backlight(conf.brightness);
 	rumble_set(0);
 	hurry(0);

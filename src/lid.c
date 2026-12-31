@@ -94,6 +94,14 @@ void lid_hall(struct lid *l, int64_t t, int closed)
 	}
 }
 
+void lid_blind(struct lid *l, int64_t t)
+{
+	if (l->state != LID_OPENING)
+		return;
+	l->canned = 1;
+	l->t_rate = t;
+}
+
 void lid_button(struct lid *l, int64_t t)
 {
 	if (l->state == LID_OPENING)

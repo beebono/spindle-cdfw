@@ -37,6 +37,7 @@ struct lid {
 void lid_init(struct lid *l, const struct lid_conf *c, int closed, int64_t t);
 void lid_gyro(struct lid *l, int64_t t, float z);
 void lid_hall(struct lid *l, int64_t t, int closed);
+void lid_blind(struct lid *l, int64_t t);	/* the gyro slept through it: make it up */
 void lid_button(struct lid *l, int64_t t);	/* one that the closed lid covers */
 void lid_tick(struct lid *l, int64_t t);	/* before reading it, each frame */
 #endif
