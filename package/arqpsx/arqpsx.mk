@@ -4,8 +4,8 @@
 #
 ################################################################################
 
-# v1.4, on purpose: main has moved past it
-ARQPSX_VERSION = 2ad95bcac0af7555ad80021bcdd7b7a08870ffe8
+# Just past v1.4.3, for two fixes in Fast mode's sound; the next release will have them
+ARQPSX_VERSION = 6d7d9070f4ecd33ca1498d8485165189a3a02311
 ARQPSX_SITE = https://github.com/Arqulation/arqPSX.git
 ARQPSX_SITE_METHOD = git
 ARQPSX_GIT_SUBMODULES = YES
