@@ -103,6 +103,10 @@ MODE and CROSSFADE are about music, see below; MODE is there with the lid closed
 side button or Circle closes the menu. With the lid closed, drag the bars, or choose a row
 with L1 and R1 and change it with L2 and R2.
 
+At the top of the menu is the battery, in four slices; at 10% and under it is empty and red.
+A bolt beside it, and in the corner of the covers, means that the cable is powering the
+console, still charging or full.
+
 Saves go to `/games/saves`. Every setting is in `/games/spindle.conf`; `developer 1` there
 puts them all in the menu.
 
@@ -149,7 +153,6 @@ A game that is opened fades the music out; CROSSFADE in the menu makes it stop a
 - The CM4 does not stream the motion sensor to Linux, so the kernel's driver for it
   gives nothing. `src/imu.c` reads the chip's registers through the CM4 instead.
 - An SD card put in after boot is not noticed.
-- The battery's level is not shown.
 - The GPU's userspace is not in the image. `spindle` draws with the CPU.
 
 There is no Wi-Fi or Bluetooth, on purpose: the drivers are not built and the

@@ -8,7 +8,7 @@ all: fliplog spindle
 fliplog: fliplog.c imu.c $(HEADERS)
 	$(CC) $(ALL_CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
 CHDR ?= ../build/src/arqPSX/arqulators/deps/libchdr
-spindle: spindle.c library.c tag.c song.c menu.c juke.c music.c art.c scene.c draw.c lid.c imu.c rumble.c core.c audio.c chdr.o mp3.o $(HEADERS)
+spindle: spindle.c battery.c library.c tag.c song.c menu.c juke.c music.c art.c scene.c draw.c lid.c imu.c rumble.c core.c audio.c chdr.o mp3.o $(HEADERS)
 	$(CC) $(ALL_CFLAGS) -O3 $(LDFLAGS) -pthread -I$(CHDR)/include -I$(CHDR)/../audio -o $@ $(filter %.c %.o,$^) -lasound -ldl -lm
 
 # read .chd and .mp3: the copies in arqPSX's sources

@@ -4,11 +4,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "battery.h"
 #include "menu.h"
 
 #define WIDE	560
 #define ROW	92
 #define PAD	24
+#define HEAD	52		/* the battery, above the rows */
 /* The kernel names these by the letters on them: A is on the right, B below. */
 #define CROSS	BTN_B
 #define CIRCLE	BTN_A
@@ -129,7 +131,7 @@ void menu_key(int code, int down, int64_t t)
 
 void menu_touch(float u, float v, int down, int64_t t)
 {
-	const float top = PAD - (count() * ROW + 2 * PAD) / 2.f;
+	const float top = PAD + HEAD - (count() * ROW + 2 * PAD + HEAD) / 2.f;
 
 	if (!shown || all())
 		return;
@@ -240,10 +242,15 @@ static void draw_menu(void)
 	const int len = WIDE - 2 * PAD;
 
 	wide = WIDE;
-	tall = count() * ROW + 2 * PAD;
+	tall = count() * ROW + 2 * PAD + HEAD;
 	box(0, 0, wide, tall, ink);
+	if (battery_level() >= 0)
+		draw_text(card, wide, PAD, PAD, 6, dull, "BATTERY");
+	battery_draw(card, wide, WIDE - PAD - BATTERY_WIDE, PAD);
+	if (battery_plugged())
+		battery_bolt(card, wide, WIDE - PAD - BATTERY_WIDE - 18 - BOLT_W * 3, PAD - 1, 3);
 	for (int i = 0; i < count(); i++) {
-		const int y = PAD + i * ROW, on = i == chosen;
+		const int y = PAD + HEAD + i * ROW, on = i == chosen;
 
 		if (on) {
 			box(0, y, wide, ROW, lit);
@@ -281,7 +288,7 @@ static void draw_menu(void)
 
 void menu_draw(uint32_t *px, int stride, int q)
 {
-	static struct { float v[64]; int chosen, count, restart, all; } drawn, now;
+	static struct { float v[64]; int chosen, count, restart, all, level, plugged; } drawn, now;
 	int u0, v0;
 
 	for (int i = 0; i < n_params && i < 64; i++)
@@ -290,6 +297,8 @@ void menu_draw(uint32_t *px, int stride, int q)
 	now.count = count();
 	now.restart = restart;
 	now.all = all();
+	now.level = battery_level();
+	now.plugged = battery_plugged();
 	if (!wide || memcmp(&now, &drawn, sizeof(now))) {
 		drawn = now;
 		all() ? draw_list() : draw_menu();

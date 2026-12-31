@@ -35,6 +35,7 @@
 
 #include "art.h"
 #include "audio.h"
+#include "battery.h"
 #include "core.h"
 #include "imu.h"
 #include "juke.h"
@@ -1540,6 +1541,10 @@ int main(int argc, char **argv)
 			quiet = t;
 		if (t - quiet > 30000000)
 			tired = 1;
+		/* where it is to be seen; elsewhere it must not cost a frame */
+		if (juke_held() != JUKE_DARK && !pick.down &&
+		    (menu_shown() || (l.state == LID_CLOSED && scene.settled)))
+			redraw |= battery_step(t);
 		if (tired) {
 			backlight(0);
 			rumble_set(0);
@@ -1674,6 +1679,8 @@ int main(int argc, char **argv)
 			juke_draw(target->px, target->stride,
 				  l.state == LID_CLOSED ? art_quarter() : 0, &tune, lrintf(conf.shuffle),
 				  lrintf(conf.repeat));
+		if (battery_plugged() && !menu_shown() && l.state == LID_CLOSED && scene.settled)
+			battery_corner(target->px, target->stride, art_quarter());
 		if (menu_shown())
 			menu_draw(target->px, target->stride,
 				  l.state == LID_CLOSED ? art_quarter() : 0);
