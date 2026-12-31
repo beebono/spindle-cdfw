@@ -235,18 +235,28 @@ static pthread_mutex_t lid_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void *watch_imu(void *arg)
 {
-	int bad = 0;
+	int bad = 0;		/* readings missed in a row */
 
 	(void)arg;
-	while (!stop && bad < 20) {
+	while (!stop) {
 		int16_t z;
 		int64_t t;
 		int tries;
 
 		if (imu_sample(GYRO_Z, 1, &z, &t, &tries)) {
-			bad++;
+			/* openings are made up for as long as it is silent */
+			if (++bad == 20)
+				fprintf(stderr, "spindle: the gyro stopped\n");
+			if (bad >= 20)
+				usleep(200000);
+			if (bad >= 20 && bad % 25 == 0) {	/* every 5 s */
+				imu_stop();
+				imu_start();
+			}
 			continue;
 		}
+		if (bad >= 20)
+			fprintf(stderr, "spindle: the gyro is back\n");
 		bad = 0;
 		if (lid.state == LID_OPEN)	/* nothing to follow until it shuts */
 			usleep(10000);
@@ -256,8 +266,6 @@ static void *watch_imu(void *arg)
 			pthread_mutex_unlock(&lid_lock);
 		}
 	}
-	if (bad)
-		fprintf(stderr, "spindle: the gyro stopped; openings are made up from here\n");
 	return NULL;
 }
 

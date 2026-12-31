@@ -1,0 +1,42 @@
+Subject: usb: musb: don't stall for seconds when a device is unplugged
+
+Pulling out USB headphones while they play leaves packets in the endpoint's
+FIFO that nothing takes any more. musb_h_tx_flush_fifo() then tried for a
+second for each URB in flight, under musb->lock with interrupts off: three
+seconds in which the CPU that takes the display's and the mailbox's
+interrupts did nothing else. A FIFO that can be flushed is within a frame or
+two, so give up after 2 ms.
+
+---
+--- a/drivers/usb/musb/musb_host.c
++++ b/drivers/usb/musb/musb_host.c
+@@ -89,7 +89,7 @@
+ 	struct musb	*musb = ep->musb;
+ 	void __iomem	*epio = ep->regs;
+ 	u16		csr;
+-	int		retries = 1000;
++	int		retries = 20;
+ 
+ 	csr = musb_readw(epio, MUSB_TXCSR);
+ 	while (csr & MUSB_TXCSR_FIFONOTEMPTY) {
+@@ -110,12 +110,16 @@
+ 		 *
+ 		 * Better to turn on musb_dbg() in musb_cleanup_urb() with
+ 		 * CPPI enabled to see the issue when aborting the tx channel.
++		 *
++		 * With the device gone it never empties, and this holds the
++		 * lock with interrupts off: wait for two frames, no more.
+ 		 */
+-		if (dev_WARN_ONCE(musb->controller, retries-- < 1,
+-				"Could not flush host TX%d fifo: csr: %04x\n",
+-				ep->epnum, csr))
++		if (retries-- < 1) {
++			musb_dbg(musb, "Could not flush host TX%d fifo: csr: %04x",
++				 ep->epnum, csr);
+ 			return;
+-		mdelay(1);
++		}
++		udelay(100);
+ 	}
+ }
+ 

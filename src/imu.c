@@ -176,6 +176,12 @@ int imu_sample(int first, int count, int16_t *v, int64_t *t, int *retries)
 		int torn = 0;
 
 		if (read_axes(first, count, r)) {
+			uint8_t late[256];
+
+			/* answers that are late would be taken for the next ones */
+			usleep(20000);
+			while (hub >= 0 && read(hub, late, sizeof(late)) > 0)
+				;
 			rx_len = 0;
 			return -1;
 		}
