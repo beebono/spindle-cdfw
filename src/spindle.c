@@ -488,7 +488,7 @@ static void take_library(int first)
 		die("the library");
 	lib = found;
 	game = 0;
-	arts[0] = (struct art){ empty, 2, 1, 0, "", "" };
+	arts[0] = (struct art){ empty, 2, 1, 0, 1, "", "" };
 	for (int i = 0, k = 0; i < lib.n; i++) {
 		const struct game *g = &lib.game[i];
 		unsigned int hash = 5381;
@@ -511,7 +511,7 @@ static void take_library(int first)
 			}
 		for (int j = 0; j < g->discs; j++)
 			arts[k++] = (struct art){ g->disc[j].title, hash >> 4, j + 1, g->discs,
-						  g->disc[j].cover, g->disc[j].label };
+						  g->disc[j].number, g->disc[j].cover, g->disc[j].label };
 	}
 	art_set(arts, n);
 	look_ahead();

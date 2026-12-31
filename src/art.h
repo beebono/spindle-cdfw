@@ -22,7 +22,8 @@
 
 struct art {
 	const char *title;
-	int palette, number, of;	/* the placeholder's; disc NUMBER of OF */
+	int palette, number, of;	/* the placeholder's; the NUMBERth disc of OF */
+	int says;			/* what disc it says it is, in a set */
 	const char *cover, *label;	/* pictures, or "" */
 };
 struct slot {
@@ -31,6 +32,7 @@ struct slot {
 	const uint32_t *small;	/* in its place, SMALL a side, till that is ready; or NULL */
 	uint64_t *disc;		/* running sums, 21 bits a channel */
 	int has_cover, has_disc;
+	int pictured;		/* its cover is the picture, not a placeholder */
 };
 
 extern uint8_t gloss[RINGS];		/* how much light each ring takes */

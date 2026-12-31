@@ -36,6 +36,7 @@ static int focus[SLOTS], n_focus, busy;
 static const struct art *arts;
 static int n_arts;		/* that get a small cover: all, or the first so many */
 static uint32_t *small[SMALLS];	/* by id, or NULL while not made */
+static uint8_t pictured[SMALLS];	/* those are of the picture */
 static unsigned int news;
 
 /* the thread's own */
@@ -296,7 +297,7 @@ static void cover_made(const struct art *a)
 	const uint32_t text = p->paper.g > .5f ? rgb(ink.r, ink.g, ink.b) : rgb(.97f, .95f, .90f);
 	char line[6][32];
 	char title[160], *dash;
-	int size = 9, lines;
+	int size = 9, lines, bottom = SIZE - (a->of > 1 ? 74 : 50);	/* above the tag */
 
 	snprintf(title, sizeof(title), "%s", a->title);
 	while ((dash = strstr(title, " - "))) {	/* a line of its own */
@@ -313,7 +314,6 @@ static void cover_made(const struct art *a)
 			c = over(p->band, p->paper, in(-dy * .94f - dx * .34f + 40));
 			c = over(c, p->spot, in(hypotf(dx - 120, dy + 120) - 170));
 			c = over(c, p->paper, in(fabsf(hypotf(dx - 120, dy + 120) - 125) - 4));
-			c = count(a, c, dx + 250, dy + 250, 34);
 			c = over(c, ink, in(300 - fmaxf(fabsf(dx), fabsf(dy)) + 48));
 			upright[y * SIZE + x] = rgb(c.r, c.g, c.b);
 		}
@@ -324,14 +324,56 @@ static void cover_made(const struct art *a)
 			lines = 4;
 	}
 	for (int i = 0; i < lines; i++)
-		draw_text(upright, SIZE, 56, SIZE - 50 - (lines - i) * size * 7, size, text, line[i]);
+		draw_text(upright, SIZE, 56, bottom - (lines - i) * size * 7, size, text, line[i]);
 }
 
 /* --- making a slot --- */
 
+/* "DISC 2" at the bottom right of a set's cover, that being "side" a side and
+ * turned already. It hides all of the one that was there: see same_cover. */
+static void tag(uint32_t *px, int side, const struct art *a, int q)
+{
+	const int k = side / SMALL, h = 29 * k, gap = 14 * k;
+	uint32_t plate[58 * 200];
+	char text[16];
+	int w;
+
+	if (a->of < 2)
+		return;
+	w = (snprintf(text, sizeof(text), "DISC %d", a->says % 100) * 12 + 13) * k;
+	for (int i = 0; i < w * h; i++)
+		plate[i] = rgb(ink.r, ink.g, ink.b);
+	draw_text(plate, w, 8 * k, 7 * k, 3 * k, rgb(.97f, .95f, .90f), text);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			const int u = side - gap - w + x, v = side - gap - h + y;
+			const int fu = side - 1 - u, fv = side - 1 - v;
+			const int tx[] = { u, fv, fu, v }, ty[] = { v, u, fv, fu };
+
+			px[ty[q] * side + tx[q]] = plate[y * w + x];
+		}
+}
+
+/* They differ in the tag's number at most, if they have the picture at all. */
+static int same_cover(const struct art *a, const struct art *b)
+{
+	return *a->cover && !strcmp(a->cover, b->cover) && (a->of > 1) == (b->of > 1) &&
+	       (a->says > 9) == (b->says > 9);
+}
+
+/* On the thread; only it changes the slots and the small ones while it is busy. */
 static void make_cover(struct slot *s, const struct art *a, int q)
 {
-	if (!cover_from(a->cover))
+	for (int i = 0; i < SLOTS && *a->cover; i++)
+		if (&slots[i] != s && slots[i].id >= 0 && slots[i].has_cover &&
+		    slots[i].pictured && same_cover(a, &arts[slots[i].id])) {
+			memcpy(s->cover, slots[i].cover, SIZE * SIZE * 4);
+			s->pictured = 1;
+			tag(s->cover, SIZE, a, q);
+			return;
+		}
+	s->pictured = cover_from(a->cover);
+	if (!s->pictured)
 		cover_made(a);
 	for (int y = 0; y < SIZE; y++)
 		for (int x = 0; x < SIZE; x++) {
@@ -340,6 +382,7 @@ static void make_cover(struct slot *s, const struct art *a, int q)
 
 			s->cover[y * SIZE + x] = upright[sy[q] * SIZE + sx[q]];
 		}
+	tag(s->cover, SIZE, a, q);
 }
 
 static void make_disc(struct slot *s, const struct art *a)
@@ -478,6 +521,20 @@ static uint32_t *shrunk(const uint32_t *cover)
 	return out;
 }
 
+/* A small cover from that of another disc of the set, or NULL. */
+static uint32_t *small_alike(const struct art *a, int q)
+{
+	for (int i = 0; i < n_arts; i++)
+		if (small[i] && pictured[i] && same_cover(a, &arts[i])) {
+			uint32_t *out = room(SMALL * SMALL * 4);
+
+			memcpy(out, small[i], SMALL * SMALL * 4);
+			tag(out, SMALL, a, q);
+			return out;
+		}
+	return NULL;
+}
+
 static void *work(void *arg)
 {
 	(void)arg;
@@ -495,11 +552,16 @@ static void *work(void *arg)
 
 			busy = 1;
 			a = arts[id];
+			made = small_alike(&a, q);
+			own.pictured = !!made;
 			pthread_mutex_unlock(&lock);
-			make_cover(&own, &a, q);
-			made = shrunk(own.cover);
+			if (!made) {
+				make_cover(&own, &a, q);
+				made = shrunk(own.cover);
+			}
 			pthread_mutex_lock(&lock);
 			small[id] = made;
+			pictured[id] = own.pictured;
 			continue;
 		}
 		if (!s) {
@@ -520,10 +582,12 @@ static void *work(void *arg)
 			made = shrunk(s->cover);
 		}
 		pthread_mutex_lock(&lock);
-		if (made && s->id < n_arts && !small[s->id])
+		if (made && s->id < n_arts && !small[s->id]) {
 			small[s->id] = made;
-		else
+			pictured[s->id] = s->pictured;
+		} else {
 			free(made);
+		}
 		/* the slot is this one's still: only this thread gives them away */
 		if (disc)
 			s->has_disc = 1;
@@ -536,7 +600,7 @@ static void *work(void *arg)
 
 void art_start(void)
 {
-	static const struct art nothing = { "", 2, 1, 0, "", "" };
+	static const struct art nothing = { "", 2, 1, 0, 1, "", "" };
 	pthread_t th;
 
 	for (int i = 0; i < TURN; i++) {
