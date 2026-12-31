@@ -33,8 +33,8 @@ console's stock `.pac`, which the download loaders are taken from. Run
 
     make flash PAC=/path/to/stock.pac
 
-and, with the console off and its lid open, hold the Back button in the middle of the
-joypad and plug in USB.
+and, with the console off and its lid open, hold the Home/Back button (one button, in the
+middle of the joypad) and plug in USB.
 
 Only a console whose secure boot fuses are not blown accepts the unsigned SPL.
 
