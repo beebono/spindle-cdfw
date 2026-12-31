@@ -7,7 +7,7 @@ all: fliplog spindle
 
 fliplog: fliplog.c imu.c $(HEADERS)
 	$(CC) $(ALL_CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
-spindle: spindle.c library.c art.c scene.c draw.c lid.c imu.c rumble.c core.c audio.c $(HEADERS)
+spindle: spindle.c library.c menu.c art.c scene.c draw.c lid.c imu.c rumble.c core.c audio.c $(HEADERS)
 	$(CC) $(ALL_CFLAGS) -O3 $(LDFLAGS) -pthread -o $@ $(filter %.c,$^) -lasound -ldl -lm
 
 # for the computer: recorded openings through the tracker and the animation

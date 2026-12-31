@@ -38,6 +38,7 @@
 #include "core.h"
 #include "imu.h"
 #include "libretro.h"
+#include "menu.h"
 #include "rumble.h"
 #include "scene.h"
 
@@ -53,6 +54,8 @@
 /* where games are looked for: the console's own storage, then an SD card */
 static const char *const roots[] = { "/games", "/media/sd" };
 #define ROOTS (int)(sizeof(roots) / sizeof(roots[0]))
+
+#define BACKLIGHT "/sys/class/backlight/backlight"
 
 static volatile sig_atomic_t stop;
 static void on_signal(int sig) { (void)sig; stop = 1; }
@@ -258,7 +261,6 @@ static void *watch_imu(void *arg)
 
 /* --- settings --- */
 
-static int panel, chosen;	/* the row after the settings restarts the game */
 static int64_t unsaved;		/* since when, or 0 */
 static struct timespec conf_time;
 
@@ -275,7 +277,7 @@ static void conf_check(void)
 	pthread_mutex_unlock(&lid_lock);
 }
 
-static void change(const struct param *p, float v)
+void conf_change(const struct param *p, float v)
 {
 	v = fmaxf(p->min, fminf(p->max, roundf(v * 1000) / 1000));
 	if (v == *p->v)
@@ -298,55 +300,26 @@ static void conf_keep(int now)
 		conf_time = st.st_mtim;
 }
 
-static void press(int code)
+/* The driver's steps are even to the eye already. */
+static void backlight(void)
 {
-	const struct param *p = &params[chosen < n_params ? chosen : 0];
-	float v = *p->v;
+	static float was = -1;
+	static int most;
+	FILE *f;
 
-	if (code == BTN_THUMBR) {
-		panel = !panel;
+	if (conf.brightness == was)
 		return;
+	was = conf.brightness;
+	if (!most && (f = fopen(BACKLIGHT "/max_brightness", "r"))) {
+		if (fscanf(f, "%d", &most) != 1)
+			most = 0;
+		fclose(f);
 	}
-	if (!panel)
-		return;
-	if (code == BTN_DPAD_UP)
-		chosen = (chosen + n_params) % (n_params + 1);
-	else if (code == BTN_DPAD_DOWN)
-		chosen = (chosen + 1) % (n_params + 1);
-	else if (chosen == n_params && code == BTN_DPAD_RIGHT) {
-		core_restart();
-		panel = 0;
-	}
-	if (chosen == n_params)
-		return;
-	if (code == BTN_DPAD_LEFT)
-		v -= p->step;
-	else if (code == BTN_DPAD_RIGHT)
-		v += p->step;
-	else if (code == BTN_START)
-		v = p->def;
-	change(p, v);
-}
-
-#define PITCH	((SIZE - 30) / (n_params + 1))
-
-static void draw_panel(struct buf *b)
-{
-	char s[40];
-
-	for (int y = 8; y < 28 + (n_params + 1) * PITCH; y++)
-		for (int x = 48; x < 408; x++)
-			b->px[(size_t)y * b->stride + x] = 0x10121a;
-	for (int i = 0; i < n_params; i++) {
-		uint32_t c = i == chosen ? 0xffd060 : 0xc0c0c8;
-
-		snprintf(s, sizeof(s), "%c%-11s%7g%s", i == chosen ? '>' : ' ', params[i].name,
-			 *params[i].v, *params[i].v == params[i].def ? "" : " :");
-		draw_text(b->px, b->stride, 60, 20 + i * PITCH, 3, c, s);
-	}
-	draw_text(b->px, b->stride, 60, 20 + n_params * PITCH, 3,
-		  chosen == n_params ? 0xffd060 : 0xc0c0c8,
-		  chosen == n_params ? ">restart game  >" : " restart game");
+	f = most ? fopen(BACKLIGHT "/brightness", "w") : NULL;
+	if (f)
+		fprintf(f, "%ld\n", lrintf(most * conf.brightness / 100));
+	if (!f || fclose(f))
+		perror("backlight");
 }
 
 /* --- the picker --- */
@@ -896,11 +869,12 @@ int main(int argc, char **argv)
 		struct lid l;
 		int64_t t, seen, wait;
 		int sliding = 0, missing;
+		float buzz;
 
 		/* a touch into the frame, so the lid is read as late as may be;
 		 * in the game, until the core is likely done with this one */
 		t = now_us();
-		wait = flipped + (scene.game >= 1 && !panel ? 9 : conf.wait_ms) * 1000;
+		wait = flipped + (scene.game >= 1 && !menu_shown() ? 9 : conf.wait_ms) * 1000;
 		if (flipped && t < wait)
 			usleep(wait - t);
 
@@ -909,8 +883,8 @@ int main(int argc, char **argv)
 			    (ev.code == KEY_VOLUMEUP || ev.code == KEY_VOLUMEDOWN))
 				for (int i = 0; i < n_params; i++)
 					if (params[i].v == &conf.volume)
-						change(&params[i], conf.volume +
-						       (ev.code == KEY_VOLUMEUP ? 1 : -1));
+						conf_change(&params[i], conf.volume +
+							    (ev.code == KEY_VOLUMEUP ? 1 : -1));
 			if (ev.type != EV_SW || ev.code != SW_LID)
 				continue;
 			pthread_mutex_lock(&lid_lock);
@@ -921,9 +895,8 @@ int main(int argc, char **argv)
 			pick_catch();	/* what is seen is what is opened */
 			pick.down = pick.axis = 0;
 			pick.at = 0;
-			if (ev.value)
-				panel = 0;
-			else if (lib.n)
+			menu_shut();
+			if (!ev.value && lib.n)
 				core_want(&lib.game[game], disc[game]);
 		}
 		while (in[PAD].fd >= 0 && read(in[PAD].fd, &ev, sizeof(ev)) == sizeof(ev)) {
@@ -933,6 +906,8 @@ int main(int argc, char **argv)
 				if (pad_map[i].code == ev.code)
 					pad = ev.value ? pad | 1u << pad_map[i].id :
 							 pad & ~(1u << pad_map[i].id);
+			menu_key(ev.code, ev.value, now_us());
+			redraw |= menu_shown();
 			if (!ev.value)
 				continue;
 			/* the shoulders are in reach with the lid closed */
@@ -942,13 +917,18 @@ int main(int argc, char **argv)
 				lid_button(&lid, now_us());
 				pthread_mutex_unlock(&lid_lock);
 			}
-			if (lid.state != LID_CLOSED)
-				press(ev.code);
-			else if (scene.settled && (ev.code == BTN_TL || ev.code == BTN_TR))
+			if (lid.state == LID_CLOSED && !scene.settled)
+				continue;
+			if (ev.code == BTN_THUMBR) {
+				if (pick.down)
+					pick_let_go(now_us(), verbose);
+				menu_toggle();
+				redraw = 1;
+			} else if (lid.state == LID_CLOSED && !menu_shown() && (ev.code == BTN_TL || ev.code == BTN_TR))
 				pick_letter(ev.code == BTN_TR ? 1 : -1);
 		}
 		while (in[TOUCH].fd >= 0 && read(in[TOUCH].fd, &ev, sizeof(ev)) == sizeof(ev)) {
-			static int begun, ended;
+			static int begun, ended, finger;
 
 			if (ev.type == EV_ABS && ev.code == ABS_X)
 				pick.x = ev.value;
@@ -956,6 +936,17 @@ int main(int argc, char **argv)
 				pick.y = ev.value;
 			else if (ev.type == EV_KEY && ev.code == BTN_TOUCH)
 				*(ev.value ? &begun : &ended) = 1;
+			if (ev.type == EV_SYN && menu_shown()) {
+				float x = pick.x - SIZE / 2, y = pick.y - SIZE / 2, u = x, v = y;
+
+				if (lid.state == LID_CLOSED)
+					draw_to_cover(x, y, &u, &v);
+				finger = (finger || begun) && !ended;
+				menu_touch(u, v, finger, now_us());
+				begun = ended = 0;
+				redraw = 1;
+				continue;
+			}
 			if (ev.type != EV_SYN || lid.state != LID_CLOSED) {
 				if (ev.type == EV_SYN)
 					begun = ended = 0;
@@ -999,11 +990,16 @@ int main(int argc, char **argv)
 		hurry(l.state == LID_OPENING || (l.state == LID_OPEN && frame.game < 1) || pick.down ||
 		      pick.at);
 		core_run(l.state != LID_CLOSED && scene.t_game && !missing);
-		core_pad(panel || l.state == LID_CLOSED ? 0 : pad);
+		if (menu_step(l.state == LID_OPEN && !missing && core_ready(), t))
+			core_restart();
+		backlight();
+		core_pad(menu_shown() || l.state == LID_CLOSED ? 0 : pad);
 		audio_level(conf.volume < 1 || l.state == LID_CLOSED ? 0 :
 			    frame.game * powf(10, (conf.volume - 17) * 3 / 20));
-		rumble_set(l.state == LID_CLOSED ? 0 :
-			   fmaxf(frame.rumble, frame.game * conf.game_rumble * core_rumble()));
+		buzz = menu_buzz(t);
+		rumble_set(l.state == LID_CLOSED ? buzz :
+			   fmaxf(fmaxf(buzz, frame.rumble),
+				 frame.game * conf.game_rumble * core_rumble()));
 
 		if (verbose && l.state == LID_OPEN && was == LID_OPENING)
 			printf("open: %.1f deg, %.1f before the hall, %.0f ms after it%s, top %.0f deg/s; "
@@ -1043,7 +1039,8 @@ int main(int argc, char **argv)
 				redraw = 1;
 			}
 		}
-		if (l.state == LID_CLOSED && frame.still && !redraw && !sliding) {
+		if (l.state == LID_CLOSED && frame.still && !redraw && !sliding &&
+		    !menu_busy() && !buzz) {
 			/* a still picture: sleep until something happens */
 			flipped = 0;
 			poll(in, INPUTS, 200);
@@ -1060,8 +1057,9 @@ int main(int argc, char **argv)
 		} else {
 			run(draw_job);
 		}
-		if (panel)
-			draw_panel(target);
+		if (menu_shown())
+			menu_draw(target->px, target->stride,
+				  l.state == LID_CLOSED ? art_quarter() : 0);
 		seen = now_us() - t;
 		cost += seen;
 		if (seen > worst)
