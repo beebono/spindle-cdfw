@@ -17,7 +17,7 @@ static pthread_mutex_t lock;		/* for all of this */
 static snd_pcm_t *pcm;
 static int phones;			/* what is open is a USB card */
 static int unplugged;
-static int channels, playing, gaps, music_gaps;
+static int playing, gaps, music_gaps;
 static int in_game;			/* it does the writing */
 static int drowsy, resting;
 static snd_pcm_uframes_t size = 8192;	/* of the buffer; as asked, then as given */
@@ -81,13 +81,14 @@ static void open_up(int card)
 	snd_mixer_close(m);
 }
 
-/* The headphones on CARD, or else the speaker, which takes one channel. That can take a
- * quarter of a second, so it is done without the lock, by one thread at a time. */
+/* The headphones on CARD, or else the speaker. That can take a quarter of a second, so
+ * it is done without the lock, by one thread at a time. The speaker is given both sides
+ * too: the card plays the mean of the two, and with one alone, half of that. */
 static void open_pcm(int card)
 {
 	const int64_t began = now_us();
 	char usb[24];
-	const struct { const char *name; int ch; } dev[] = { { usb, 2 }, { "hw:0,0", 1 } };
+	const char *const dev[] = { usb, "hw:0,0" };
 
 	snprintf(usb, sizeof(usb), "plughw:%d,0", card);
 	for (int i = card < 0; i < 2; i++) {
@@ -97,14 +98,14 @@ static void open_pcm(int card)
 		snd_pcm_uframes_t period = 480, room = 8192;
 		unsigned int rate = RATE;
 
-		if (snd_pcm_open(&p, dev[i].name, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK))
+		if (snd_pcm_open(&p, dev[i], SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK))
 			continue;
 		snd_pcm_hw_params_alloca(&hw);
 		snd_pcm_sw_params_alloca(&sw);
 		if (snd_pcm_hw_params_any(p, hw) < 0 ||
 		    snd_pcm_hw_params_set_access(p, hw, SND_PCM_ACCESS_RW_INTERLEAVED) ||
 		    snd_pcm_hw_params_set_format(p, hw, SND_PCM_FORMAT_S16_LE) ||
-		    snd_pcm_hw_params_set_channels(p, hw, dev[i].ch) ||
+		    snd_pcm_hw_params_set_channels(p, hw, 2) ||
 		    snd_pcm_hw_params_set_rate_near(p, hw, &rate, NULL) || rate != RATE ||
 		    snd_pcm_hw_params_set_period_size_near(p, hw, &period, NULL) ||
 		    snd_pcm_hw_params_set_buffer_size_near(p, hw, &room) ||
@@ -112,7 +113,7 @@ static void open_pcm(int card)
 		    snd_pcm_sw_params_current(p, sw) ||
 		    snd_pcm_sw_params_set_start_threshold(p, sw, LEVEL) ||
 		    snd_pcm_sw_params(p, sw)) {
-			fprintf(stderr, "sound: %s does not take our format\n", dev[i].name);
+			fprintf(stderr, "sound: %s does not take our format\n", dev[i]);
 			snd_pcm_close(p);
 			continue;
 		}
@@ -126,13 +127,12 @@ static void open_pcm(int card)
 		}
 		pcm = p;
 		size = room;
-		channels = dev[i].ch;
 		phones = !i;
 		playing = 0;
 		want_level = now_level = music.want_level = music.level = 0;
 		pthread_mutex_unlock(&lock);
 		fprintf(stderr, "sound: %s, %lu frames of room, %lu a period; took %.0f ms\n",
-			dev[i].name, room, period, (now_us() - began) / 1e3);
+			dev[i], room, period, (now_us() - began) / 1e3);
 		return;
 	}
 }
@@ -206,7 +206,7 @@ static void push(const int16_t *s, int n)
 			shut();
 			return;
 		}
-		s += r * channels;
+		s += r * 2;
 		n -= r;
 	}
 }
@@ -246,10 +246,6 @@ static int put(int16_t *out, const float *v)
 {
 	float l = fmaxf(-32767, fminf(32767, v[0])), r = fmaxf(-32767, fminf(32767, v[1]));
 
-	if (channels == 1) {
-		out[0] = lrintf((l + r) / 2);
-		return 1;
-	}
 	out[0] = lrintf(l);
 	out[1] = lrintf(r);
 	return 2;
@@ -332,7 +328,7 @@ static void write_game(const int16_t *lr, int frames)
 			now_level += fmaxf(-.002f, fminf(.002f, up - now_level));
 			n += put(out + n, v);
 			if (n >= 4094) {
-				push(out, n / channels);
+				push(out, n / 2);
 				n = 0;
 				if (!pcm)
 					return;
@@ -340,7 +336,7 @@ static void write_game(const int16_t *lr, int frames)
 		}
 		at -= 1;
 	}
-	push(out, n / channels);
+	push(out, n / 2);
 }
 
 void audio_write(const int16_t *lr, int frames)
@@ -436,7 +432,7 @@ int audio_feed(void)
 			n += put(out + n, v);
 		}
 		if (n)
-			push(out, n / channels);
+			push(out, n / 2);
 		if (drowsy)
 			again = 110;
 	}
