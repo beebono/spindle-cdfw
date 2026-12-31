@@ -10,9 +10,14 @@ void audio_rate(double in_hz);			/* what audio_write() is given */
 void audio_write(const int16_t *lr, int frames);
 int audio_hungry(void);				/* under its level: more is due */
 void audio_pause(void);				/* ends softly, after what is queued */
-void audio_level(float level);			/* 0..1, from any thread */
+/* Headphones, a USB sound card, take the speaker's place while they are plugged in.
+ * Levels are for one or the other, PHONES, and ignored if that is not what plays: what
+ * is right for the speaker can hurt in the ears. Silent after a change until given. */
+int audio_phones(void);				/* they are what plays */
+int audio_unplugged(void);			/* they were pulled out: 1, once; the music has stopped */
+void audio_level(float level, int phones);	/* 0..1, from any thread */
 void audio_music(int on, int fade_ms);		/* takes it from music_read() */
-void audio_music_level(float level);
+void audio_music_level(float level, int phones);
 int audio_feed(void);				/* while there is no game: 0 if there is nothing to do */
 int audio_gaps(void);				/* times it ran dry in the game; resets */
 int audio_music_gaps(void);			/* or in the music alone */

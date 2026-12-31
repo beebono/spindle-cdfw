@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#define _GNU_SOURCE
 #include <alsa/asoundlib.h>
 #include <math.h>
 #include <pthread.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <unistd.h>
 
 #include "audio.h"
+#include "imu.h"
 #include "music.h"
 
 #define RATE	48000
@@ -14,16 +15,18 @@
 
 static pthread_mutex_t lock;		/* for all of this */
 static snd_pcm_t *pcm;
+static int phones;			/* what is open is a USB card */
+static int unplugged;
 static int channels, playing, gaps, music_gaps;
 static int in_game;			/* it does the writing */
 static snd_pcm_uframes_t size = 8192;	/* of the buffer; as asked, then as given */
-static int retry;			/* writes until the next try to open */
+static snd_pcm_t *old;			/* to be closed */
 static double step = 44100. / RATE;	/* input frames an output frame */
 static double fill = LEVEL;		/* smoothed */
 static float at;			/* between hist[1] and hist[2] */
 static float hist[4][2];
 static float now_level;
-static _Atomic float want_level;
+static float want_level;
 
 /* the music */
 static struct {
@@ -34,45 +37,147 @@ static struct {
 	float level, want_level;
 } music = { .slew = .001f };
 
-/* A USB DAC if there is one, else the speaker, which takes one channel. */
-static int open_pcm(void)
+/* The USB sound card that can play, or -1. */
+static int usb_card(void)
 {
-	static const struct { const char *name; int ch; } dev[] = {
-		{ "plughw:1,0", 2 }, { "hw:0,0", 1 } };
+	for (int i = 0; i < 8; i++) {
+		char id[40], play[40];
 
-	for (int i = 0; i < 2; i++) {
+		snprintf(id, sizeof(id), "/proc/asound/card%d/usbid", i);
+		snprintf(play, sizeof(play), "/dev/snd/pcmC%dD0p", i);
+		if (!access(id, F_OK) && !access(play, F_OK))
+			return i;
+	}
+	return -1;
+}
+
+/* Its own volume all the way up, as ours does the rest. */
+static void open_up(int card)
+{
+	snd_mixer_t *m;
+	char name[16];
+
+	snprintf(name, sizeof(name), "hw:%d", card);
+	if (snd_mixer_open(&m, 0))
+		return;
+	if (!snd_mixer_attach(m, name) && !snd_mixer_selem_register(m, NULL, NULL) &&
+	    !snd_mixer_load(m))
+		for (snd_mixer_elem_t *e = snd_mixer_first_elem(m); e; e = snd_mixer_elem_next(e)) {
+			const char *what = snd_mixer_selem_get_name(e);
+			long least, most;
+
+			if (strcasestr(what, "mic"))	/* not one's own voice */
+				continue;
+			if (snd_mixer_selem_has_playback_switch(e))
+				snd_mixer_selem_set_playback_switch_all(e, 1);
+			if (!snd_mixer_selem_has_playback_volume(e))
+				continue;
+			if (snd_mixer_selem_set_playback_dB_all(e, 0, 0) &&
+			    !snd_mixer_selem_get_playback_volume_range(e, &least, &most))
+				snd_mixer_selem_set_playback_volume_all(e, most);
+			fprintf(stderr, "sound: the headphones' own volume, %s, is up\n", what);
+		}
+	snd_mixer_close(m);
+}
+
+/* The headphones on CARD, or else the speaker, which takes one channel. That can take a
+ * quarter of a second, so it is done without the lock, by one thread at a time. */
+static void open_pcm(int card)
+{
+	const int64_t began = now_us();
+	char usb[24];
+	const struct { const char *name; int ch; } dev[] = { { usb, 2 }, { "hw:0,0", 1 } };
+
+	snprintf(usb, sizeof(usb), "plughw:%d,0", card);
+	for (int i = card < 0; i < 2; i++) {
+		snd_pcm_t *p;
 		snd_pcm_hw_params_t *hw;
 		snd_pcm_sw_params_t *sw;
-		snd_pcm_uframes_t period = 480;
+		snd_pcm_uframes_t period = 480, room = 8192;
 		unsigned int rate = RATE;
 
-		if (!i && access("/proc/asound/card1", F_OK))
+		if (snd_pcm_open(&p, dev[i].name, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK))
 			continue;
-		if (snd_pcm_open(&pcm, dev[i].name, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK))
-			continue;
-		channels = dev[i].ch;
 		snd_pcm_hw_params_alloca(&hw);
 		snd_pcm_sw_params_alloca(&sw);
-		if (!snd_pcm_hw_params_any(pcm, hw) &&
-		    !snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED) &&
-		    !snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_S16_LE) &&
-		    !snd_pcm_hw_params_set_channels(pcm, hw, channels) &&
-		    !snd_pcm_hw_params_set_rate_near(pcm, hw, &rate, NULL) && rate == RATE &&
-		    !snd_pcm_hw_params_set_period_size_near(pcm, hw, &period, NULL) &&
-		    !snd_pcm_hw_params_set_buffer_size_near(pcm, hw, &size) &&
-		    !snd_pcm_hw_params(pcm, hw) &&
-		    !snd_pcm_sw_params_current(pcm, sw) &&
-		    !snd_pcm_sw_params_set_start_threshold(pcm, sw, LEVEL) &&
-		    !snd_pcm_sw_params(pcm, sw)) {
-			fprintf(stderr, "sound: %s, %lu frames of room, %lu a period\n",
-				dev[i].name, size, period);
-			return 0;
+		if (snd_pcm_hw_params_any(p, hw) < 0 ||
+		    snd_pcm_hw_params_set_access(p, hw, SND_PCM_ACCESS_RW_INTERLEAVED) ||
+		    snd_pcm_hw_params_set_format(p, hw, SND_PCM_FORMAT_S16_LE) ||
+		    snd_pcm_hw_params_set_channels(p, hw, dev[i].ch) ||
+		    snd_pcm_hw_params_set_rate_near(p, hw, &rate, NULL) || rate != RATE ||
+		    snd_pcm_hw_params_set_period_size_near(p, hw, &period, NULL) ||
+		    snd_pcm_hw_params_set_buffer_size_near(p, hw, &room) ||
+		    snd_pcm_hw_params(p, hw) ||
+		    snd_pcm_sw_params_current(p, sw) ||
+		    snd_pcm_sw_params_set_start_threshold(p, sw, LEVEL) ||
+		    snd_pcm_sw_params(p, sw)) {
+			fprintf(stderr, "sound: %s does not take our format\n", dev[i].name);
+			snd_pcm_close(p);
+			continue;
 		}
-		fprintf(stderr, "sound: %s does not take our format\n", dev[i].name);
-		snd_pcm_close(pcm);
+		if (!i)
+			open_up(card);
+		pthread_mutex_lock(&lock);
+		pcm = p;
+		size = room;
+		channels = dev[i].ch;
+		phones = !i;
+		playing = 0;
+		want_level = now_level = music.want_level = music.level = 0;
+		pthread_mutex_unlock(&lock);
+		fprintf(stderr, "sound: %s, %lu frames of room, %lu a period; took %.0f ms\n",
+			dev[i].name, room, period, (now_us() - began) / 1e3);
+		return;
 	}
+}
+
+/* With the lock held. It is closed by watch(), as that takes a while too. */
+static void shut(void)
+{
+	old = pcm;
 	pcm = NULL;
-	return -1;
+	playing = 0;
+	if (phones) {
+		/* what was for the ears only does not go on out loud */
+		music.to = music.fade = 0;
+		unplugged = 1;
+	}
+	phones = 0;
+}
+
+/* Goes over to headphones that come, and back when they go. */
+static void *watch(void *arg)
+{
+	int refused = -1;		/* one that would not open: not again and again */
+
+	(void)arg;
+	for (;;) {
+		int card = usb_card(), missing;
+		snd_pcm_t *done;
+
+		if (card < 0)
+			refused = -1;
+		pthread_mutex_lock(&lock);
+		if (pcm && phones != (card >= 0) && card != refused) {
+			fprintf(stderr, "sound: headphones %s\n", card >= 0 ? "plugged in" : "gone");
+			shut();
+		}
+		done = old;
+		old = NULL;
+		missing = !pcm;
+		pthread_mutex_unlock(&lock);
+		if (done) {
+			snd_pcm_drop(done);
+			snd_pcm_close(done);
+		}
+		if (missing) {
+			open_pcm(card);
+			if (card >= 0 && !audio_phones())
+				refused = card;
+		}
+		usleep(300000);
+	}
+	return NULL;
 }
 
 static void push(const int16_t *s, int n)
@@ -92,9 +197,7 @@ static void push(const int16_t *s, int n)
 		}
 		if (r < 0) {			/* the DAC was pulled out */
 			fprintf(stderr, "sound: %s\n", snd_strerror(r));
-			snd_pcm_close(pcm);
-			pcm = NULL;
-			playing = 0;
+			shut();
 			return;
 		}
 		s += r * channels;
@@ -159,15 +262,22 @@ static void begin(void)
 	playing = pcm != NULL;
 }
 
-void audio_open(void)
+/* Before main(): several threads use it from the start. */
+static void __attribute__((constructor)) make_lock(void)
 {
 	pthread_mutexattr_t a;
 
 	pthread_mutexattr_init(&a);
 	pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT);
 	pthread_mutex_init(&lock, &a);
-	if (!pcm)
-		open_pcm();
+}
+
+void audio_open(void)
+{
+	pthread_t th;
+
+	open_pcm(usb_card());
+	pthread_create(&th, NULL, watch, NULL);
 }
 
 void audio_rate(double in_hz)
@@ -178,21 +288,19 @@ void audio_rate(double in_hz)
 static void write_game(const int16_t *lr, int frames)
 {
 	int16_t out[4096];
-	float up = atomic_load_explicit(&want_level, memory_order_relaxed);
+	float up;
 	snd_pcm_sframes_t room;
 	double speed;
 	int n = 0;
 
-	if (!pcm && (retry-- > 0 || open_pcm())) {
-		if (retry <= 0)
-			retry = 60;
+	if (!pcm)
 		return;
-	}
 	if (!in_game) {
 		in_game = 1;
 		gaps = 0;
 		fill = LEVEL;
 	}
+	up = want_level;
 	if (!playing)
 		begin();
 	if (!pcm)
@@ -239,10 +347,15 @@ void audio_write(const int16_t *lr, int frames)
 int audio_hungry(void)
 {
 	snd_pcm_sframes_t room;
+	static int64_t last;
 	int r = 1;
 
 	pthread_mutex_lock(&lock);
-	if (pcm && playing) {
+	if (!pcm) {			/* between two: by the clock, 50 a second */
+		r = now_us() - last >= 20000;
+		if (r)
+			last = now_us();
+	} else if (playing) {
 		room = snd_pcm_avail(pcm);
 		r = room < 0 || (long)size - room < LEVEL;
 	}
@@ -277,7 +390,7 @@ int audio_feed(void)
 	}
 	if (!on) {
 		finish();
-	} else if (pcm || (retry-- <= 0 && !open_pcm())) {
+	} else if (pcm) {
 		if (!playing)
 			begin();
 		room = pcm ? snd_pcm_avail(pcm) : 0;
@@ -291,8 +404,6 @@ int audio_feed(void)
 		}
 		if (n)
 			push(out, n / channels);
-	} else if (retry <= 0) {
-		retry = 200;
 	}
 	pthread_mutex_unlock(&lock);
 	return 1;
@@ -308,10 +419,11 @@ void audio_music(int on, int fade_ms)
 	pthread_mutex_unlock(&lock);
 }
 
-void audio_music_level(float level)
+void audio_music_level(float level, int for_phones)
 {
 	pthread_mutex_lock(&lock);
-	music.want_level = level;
+	if (for_phones == phones)
+		music.want_level = level;
 	pthread_mutex_unlock(&lock);
 }
 
@@ -346,9 +458,33 @@ void audio_pause(void)
 	pthread_mutex_unlock(&lock);
 }
 
-void audio_level(float level)
+void audio_level(float level, int for_phones)
 {
-	atomic_store_explicit(&want_level, level, memory_order_relaxed);
+	pthread_mutex_lock(&lock);
+	if (for_phones == phones)
+		want_level = level;
+	pthread_mutex_unlock(&lock);
+}
+
+int audio_phones(void)
+{
+	int r;
+
+	pthread_mutex_lock(&lock);
+	r = phones;
+	pthread_mutex_unlock(&lock);
+	return r;
+}
+
+int audio_unplugged(void)
+{
+	int r;
+
+	pthread_mutex_lock(&lock);
+	r = unplugged;
+	unplugged = 0;
+	pthread_mutex_unlock(&lock);
+	return r;
 }
 
 int audio_gaps(void)

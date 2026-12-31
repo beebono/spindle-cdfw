@@ -55,8 +55,10 @@ Plugged into a computer, the console is two things at once:
   the running system's own file system;
 - a serial port (`/dev/ttyACM0` on Linux) with a root shell and the kernel's log.
 
-USB audio adapters with their own DAC are ALSA card 1. Passive USB-C to 3.5 mm
-adapters have no DAC and do not work.
+USB-C headphones, and adapters with their own DAC, take over from the speaker while they
+are plugged in, at a volume of their own (`phones` in the settings). Pulling them out
+pauses music; a game goes on over the speaker. Passive USB-C to 3.5 mm adapters have no
+DAC and do not work.
 
 ## Games
 
@@ -104,7 +106,6 @@ A game that is opened fades the music out; CROSSFADE in the menu makes it stop a
 
 - The CM4 does not stream the motion sensor to Linux, so the kernel's driver for it
   gives nothing. `src/imu.c` reads the chip's registers through the CM4 instead.
-- USB audio is built in but untested, and nothing switches to it by itself.
 - An SD card put in after boot is not noticed.
 - The GPU's userspace is not in the image. `spindle` draws with the CPU.
 

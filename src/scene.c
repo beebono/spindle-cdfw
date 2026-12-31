@@ -55,6 +55,7 @@ const struct param params[] = {
 	{ "canned_ms", &conf.lid.canned_ms, 350, 50, 50, 1000,
 	  "a made-up opening's length, if the gyro is silent" },
 	{ "volume", &conf.volume, 5, 1, 0, 17, "0 is silent, 3 dB a step; also the volume keys" },
+	{ "phones", &conf.phones, 5, 1, 0, 17, "the volume of headphones" },
 	{ "brightness", &conf.brightness, 50, 10, 10, 100, "the screen's, %" },
 	{ "game_rumble", &conf.game_rumble, .8, .1, 0, 1, "how strongly the game may shake it" },
 	{ "swipe", &conf.swipe, 90, 10, 20, 400, "pixels that turn to the next cover" },

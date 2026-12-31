@@ -15,9 +15,10 @@
 
 #define HOLD_US	1000000		/* to restart: it loses the place in the game */
 
-enum { ALWAYS, CLOSED, JUKE };
+enum { ALWAYS, CLOSED, JUKE, SPEAKER, PHONES };
 static const struct { const char *label; float *v; int when; const char *choice[2]; } rows[] = {
-	{ "VOLUME", &conf.volume, ALWAYS, { 0 } },
+	{ "VOLUME", &conf.volume, SPEAKER, { 0 } },
+	{ "HEADPHONES", &conf.phones, PHONES, { 0 } },
 	{ "BRIGHTNESS", &conf.brightness, ALWAYS, { 0 } },
 	{ "GAME RUMBLE", &conf.game_rumble, ALWAYS, { 0 } },
 	{ "DISC RUMBLE", &conf.rumble, ALWAYS, { 0 } },
@@ -152,14 +153,16 @@ void menu_touch(float u, float v, int down, int64_t t)
 	}
 }
 
-int menu_step(int game, int closed, int juke, int64_t t)
+int menu_step(int game, int closed, int juke, int phones, int64_t t)
 {
+	const int there[] = { [ALWAYS] = 1, [CLOSED] = closed, [JUKE] = juke,
+			      [SPEAKER] = !phones, [PHONES] = phones };
 	const int was = chosen < n_seen ? seen[chosen] : -1, restarting = chosen >= n_seen;
 	int now;
 
 	n_seen = 0;
 	for (int i = 0; i < ROWS; i++)
-		if (rows[i].when == ALWAYS || (rows[i].when == CLOSED ? closed : juke)) {
+		if (there[rows[i].when]) {
 			if (i == was && !all())
 				chosen = n_seen;	/* others come and go around it */
 			seen[n_seen++] = i;

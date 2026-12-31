@@ -20,7 +20,7 @@ struct conf {
 	float cover_turn, close_ms, hold_ms, fade_ms;
 	float wait_ms;
 	float mode, crossfade, cross_ms, play_spin;
-	float volume, brightness, developer, game_rumble, swipe, flick, loose, build_up;
+	float volume, phones, brightness, developer, game_rumble, swipe, flick, loose, build_up;
 };
 struct param {
 	const char *name;

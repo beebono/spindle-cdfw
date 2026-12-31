@@ -996,7 +996,7 @@ int main(int argc, char **argv)
 		struct input_event ev;
 		struct lid l;
 		int64_t t, seen, wait;
-		int sliding = 0, missing, d = 0;
+		int sliding = 0, missing, d = 0, phones;
 		float buzz, loud;
 
 		/* a touch into the frame, so the lid is read as late as may be;
@@ -1010,8 +1010,8 @@ int main(int argc, char **argv)
 			if (ev.type == EV_KEY && ev.value &&
 			    (ev.code == KEY_VOLUMEUP || ev.code == KEY_VOLUMEDOWN))
 				for (int i = 0; i < n_params; i++)
-					if (params[i].v == &conf.volume)
-						conf_change(&params[i], conf.volume +
+					if (params[i].v == (audio_phones() ? &conf.phones : &conf.volume))
+						conf_change(&params[i], *params[i].v +
 							    (ev.code == KEY_VOLUMEUP ? 1 : -1));
 			if (ev.type != EV_SW || ev.code != SW_LID)
 				continue;
@@ -1127,6 +1127,8 @@ int main(int argc, char **argv)
 		l = lid;
 		pthread_mutex_unlock(&lid_lock);
 
+		if (audio_unplugged())
+			music_play(0, 20);
 		music_now(&tune);
 		if (verbose) {
 			static struct music_now was;
@@ -1192,15 +1194,18 @@ int main(int argc, char **argv)
 		if (l.state == LID_CLOSED)
 			hard = 0;
 		if (menu_step(l.state == LID_OPEN && !missing && !juke && core_ready(),
-			      l.state == LID_CLOSED, juke, t))
+			      l.state == LID_CLOSED, juke, audio_phones(), t))
 			core_restart();
 		backlight();
 		/* what was pressed in the menu is not for the game, until let go */
 		spent = menu_shown() ? pad : spent & pad;
 		core_pad(menu_shown() || l.state == LID_CLOSED ? 0 : pad & ~spent);
-		loud = conf.volume < 1 ? 0 : powf(10, (conf.volume - 17) * 3 / 20);
-		audio_level(l.state == LID_CLOSED ? 0 : hard && frame.game > 0 ? loud : frame.game * loud);
-		audio_music_level(loud);
+		phones = audio_phones();
+		loud = phones ? conf.phones : conf.volume;
+		loud = loud < 1 ? 0 : powf(10, (loud - 17) * 3 / 20);
+		audio_level(l.state == LID_CLOSED ? 0 : hard && frame.game > 0 ? loud : frame.game * loud,
+			    phones);
+		audio_music_level(loud, phones);
 		buzz = menu_buzz(t);
 		rumble_set(l.state == LID_CLOSED ? buzz :
 			   fmaxf(fmaxf(buzz, frame.rumble),
