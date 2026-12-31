@@ -100,11 +100,13 @@ static void source_line(int y, uint32_t *out)
 
 static inline uint32_t blend(uint32_t a, uint32_t b, uint32_t k);
 
-/* Screen row y of the game. "lines" keeps the two source lines between rows. */
-struct lines { int y[2]; uint32_t px[2][1024]; };
-static void game_row(int y, uint32_t *out, struct lines *l)
+/* Screen row y of the game. "lines" keeps two source lines, already as wide as
+ * the screen shows them: there are fewer of those than rows, and what is left to
+ * do for each row is the same for all of its pixels, so done many at a time. */
+struct lines { int y[2]; uint32_t px[2][SIZE]; };
+static void game_row(int y, uint32_t *restrict out, struct lines *l)
 {
-	uint32_t mixed[1024];
+	const uint32_t *a, *b;
 	float at;
 	int y0, by;
 
@@ -117,14 +119,18 @@ static void game_row(int y, uint32_t *out, struct lines *l)
 	by = (at - y0) * 256;
 	for (int i = 0; i < 2; i++)
 		if (l->y[(y0 + i) & 1] != y0 + i) {
-			source_line(y0 + i, l->px[(y0 + i) & 1]);
+			uint32_t *to = l->px[(y0 + i) & 1], line[1024];
+
+			source_line(y0 + i, line);
+			for (int x = 0; x < wide; x++)
+				to[x] = blend(line[across[x].at], line[across[x].at + 1], across[x].by);
 			l->y[(y0 + i) & 1] = y0 + i;
 		}
-	for (int x = 0; x < shown->w; x++)
-		mixed[x] = blend(l->px[y0 & 1][x], l->px[(y0 + 1) & 1][x], by);
+	a = l->px[y0 & 1];
+	b = l->px[(y0 + 1) & 1];
 	memset(out, 0, left * 4);
 	for (int x = 0; x < wide; x++)
-		out[left + x] = blend(mixed[across[x].at], mixed[across[x].at + 1], across[x].by);
+		out[left + x] = blend(a[x], b[x], by);
 	memset(out + left + wide, 0, (SIZE - left - wide) * 4);
 }
 
@@ -242,23 +248,24 @@ void draw_rows(const struct frame *f, uint32_t *px, int stride, int y0, int y1)
 	}
 }
 
-void draw_card(uint32_t *px, int stride, int q, const uint32_t *card, int w, int h, int u0, int v0)
+void draw_card(uint32_t *px, int stride, int q, const uint32_t *card, int w, int h, int u0, int v0,
+	       int a)
 {
 	for (int y = 0; y < h; y++) {
 		const uint32_t *from = card + y * w;
 		const int v = v0 + y, fv = SIZE - 1 - v, fu = SIZE - 1 - u0;
+		uint32_t *to = q == 0 ? px + (size_t)v * stride + u0 : q == 1 ? px + (size_t)u0 * stride + fv :
+			       q == 2 ? px + (size_t)fv * stride + fu : px + (size_t)fu * stride + v;
+		const int step = q == 0 ? 1 : q == 1 ? stride : q == 2 ? -1 : -stride;
 
-		if (!q)
-			memcpy(px + (size_t)v * stride + u0, from, w * 4);
-		else if (q == 1)
+		if (!q && a >= 256)
+			memcpy(to, from, w * 4);
+		else if (a >= 256)
 			for (int x = 0; x < w; x++)
-				px[(size_t)(u0 + x) * stride + fv] = from[x];
-		else if (q == 2)
-			for (int x = 0; x < w; x++)
-				px[(size_t)fv * stride + fu - x] = from[x];
+				to[x * step] = from[x];
 		else
 			for (int x = 0; x < w; x++)
-				px[(size_t)(fu - x) * stride + v] = from[x];
+				to[x * step] = blend(to[x * step], from[x], a);
 	}
 }
 

@@ -128,6 +128,26 @@ static float since_ms(int64_t t, int64_t t0)
 	return fmaxf(0, (t - t0) / 1e3f);
 }
 
+/* The lamp stays where it is in the room as the screen turns under it: at AT for
+ * this state of the lid, and going there from where it was seen last. */
+static float lamp(struct scene *s, const struct lid *l, int64_t t_now, float dt, float at)
+{
+	const int turning = l->state == LID_OPEN && t_now - l->t_rate < 100000;
+
+	if (s->lit != l->state)
+		s->astray += s->lamp - at;
+	s->lit = l->state;
+	s->lamp = at;
+	/* nothing tells of a closing before its end, but the gyro of any turn */
+	if (turning)
+		s->astray -= l->rate * dt;
+	s->astray = remainderf(s->astray, 180);	/* its two wedges are alike */
+	s->astray *= expf(-dt / (turning && fabsf(l->rate) > 20 ? 1 : .15f));
+	if (fabsf(s->astray) < .2f)
+		s->astray = 0;
+	return at + s->astray;
+}
+
 void scene_init(struct scene *s, const struct lid *l, int64_t t)
 {
 	memset(s, 0, sizeof(*s));
@@ -137,6 +157,8 @@ void scene_init(struct scene *s, const struct lid *l, int64_t t)
 	s->t_open = t - 60000000;	/* found open: straight to the game */
 	s->t_game = l->state == LID_OPEN && s->ready ? s->t_open : 0;
 	s->open_from = 1;
+	s->lit = l->state;
+	s->lamp = l->state == LID_CLOSED ? 0 : -conf.lid.travel;
 }
 
 void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
@@ -159,7 +181,8 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 		f->turned = way * s->idle * dt;
 		f->player = smooth(s->player);
 		f->scale = 1 - (1 - JUKE_SCALE) * f->player;
-		f->still = s->bare && s->player >= 1 && s->idle < 1;
+		f->light = lamp(s, l, t_now, dt, 0);
+		f->still = s->bare && s->player >= 1 && s->idle < 1 && !s->astray;
 		s->bare = s->settled = 1;
 		s->prev = LID_CLOSED;
 		s->speed = s->idle;
@@ -172,6 +195,7 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 		/* the cover comes back over whatever was there */
 		float a = since_ms(t_now, l->t_state) / conf.close_ms;
 
+		f->light = lamp(s, l, t_now, dt, 0);
 		f->still = s->settled;
 		s->settled = a >= 1 || s->prev == LID_CLOSED;
 		f->cover = 2 * SIZE;
@@ -276,8 +300,7 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 
 	f->turn = s->turn;
 	f->turned = way * d;
-	/* the lamp stays where it is in the room, the screen turns under it */
-	f->light = -p * conf.lid.travel;
+	f->light = lamp(s, l, t_now, dt, -p * conf.lid.travel);
 	f->scale = 1 - conf.grow * (1 - smooth(p));
 	if (s->bare) {
 		f->scale = 1;

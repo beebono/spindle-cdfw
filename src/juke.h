@@ -27,5 +27,5 @@ void juke_hold_step(int64_t t);
 
 /* SHUFFLE: 1 album, 2 all; REPEAT: 1 song, 2 all */
 void juke_draw(uint32_t *px, int stride, int quarter, const struct music_now *now, int shuffle,
-	       int repeat);
+	       int repeat, int a);
 #endif

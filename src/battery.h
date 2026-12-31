@@ -16,6 +16,6 @@ int battery_plugged(void);	/* on the cable, still charging or full */
 /* The meter, and the bolt, on a picture STRIDE wide */
 void battery_draw(uint32_t *px, int stride, int x, int y);
 void battery_bolt(uint32_t *px, int stride, int x, int y, int scale);
-/* The bolt in the corner of the covers, QUARTER turns clockwise */
-void battery_corner(uint32_t *px, int stride, int quarter);
+/* The bolt in the corner of the covers, QUARTER turns clockwise, by A of 256 */
+void battery_corner(uint32_t *px, int stride, int quarter, int a);
 #endif

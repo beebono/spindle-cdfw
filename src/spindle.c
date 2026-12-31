@@ -1158,6 +1158,20 @@ static const struct { int code, id; } pad_map[] = {
 	{ BTN_TL2, RETRO_DEVICE_ID_JOYPAD_L2 }, { BTN_TR2, RETRO_DEVICE_ID_JOYPAD_R2 },
 };
 
+/* What lies at the screen's edge turns with it: gone the one way, then there the other. */
+struct edge { float a; int quarter; };
+static int edge_step(struct edge *e, int wanted, int quarter)	/* 1 while on its way */
+{
+	const float to = wanted && e->quarter == quarter;
+	const float was = e->a;
+
+	if (e->a <= 0)
+		e->quarter = quarter;
+	e->a = to > e->a ? fminf(1, e->a + .12f) : fmaxf(to, e->a - .2f);
+	return e->a != was || (wanted && e->a < 1);
+}
+static struct edge bar, bolt;
+
 static struct frame frame;
 static struct slide slide;
 static struct buf *target;
@@ -1188,7 +1202,7 @@ int main(int argc, char **argv)
 	int64_t flipped = 0, checked = 0, cost = 0, worst = 0, began = 0, start = now_us();
 	enum lid_state was;
 	unsigned int read_at = 0, pad = 0, news = 0, spent = 0;
-	int quarter;
+	int quarter, quarter_now;
 	const char *so = getenv("SPINDLE_CORE");
 	struct scene scene;
 	struct stat st;
@@ -1543,7 +1557,8 @@ int main(int argc, char **argv)
 			tired = 1;
 		/* where it is to be seen; elsewhere it must not cost a frame */
 		if (juke_held() != JUKE_DARK && !pick.down &&
-		    (menu_shown() || (l.state == LID_CLOSED && scene.settled)))
+		    (menu_shown() || (l.state == LID_CLOSED && scene.settled) ||
+		     (l.state == LID_OPEN && frame.player > .9f)))
 			redraw |= battery_step(t);
 		if (tired) {
 			backlight(0);
@@ -1663,7 +1678,12 @@ int main(int argc, char **argv)
 			poll(in, INPUTS, 200);
 			continue;
 		}
-		redraw = 0;
+		quarter_now = l.state == LID_CLOSED ? art_quarter() : 0;
+		redraw = edge_step(&bar, (frame.player > .9f && l.state != LID_OPENING) ||
+				   juke_held() != JUKE_FREE, quarter_now);
+		redraw |= edge_step(&bolt, battery_plugged() && !menu_shown() &&
+				    ((l.state == LID_CLOSED && scene.settled) ||
+				     (l.state == LID_OPEN && frame.player > .9f)), quarter_now);
 		target = &bufs[back];
 		draw_game(!missing ? core_picture() :
 			  lib.n ? message("NO DISC", "THIS ONE CANNOT BE READ") :
@@ -1675,12 +1695,11 @@ int main(int argc, char **argv)
 		} else {
 			run(draw_job);
 		}
-		if ((frame.player > .9f && l.state != LID_OPENING) || juke_held() != JUKE_FREE)
-			juke_draw(target->px, target->stride,
-				  l.state == LID_CLOSED ? art_quarter() : 0, &tune, lrintf(conf.shuffle),
-				  lrintf(conf.repeat));
-		if (battery_plugged() && !menu_shown() && l.state == LID_CLOSED && scene.settled)
-			battery_corner(target->px, target->stride, art_quarter());
+		if (bar.a > 0)
+			juke_draw(target->px, target->stride, bar.quarter, &tune, lrintf(conf.shuffle),
+				  lrintf(conf.repeat), bar.a * 256);
+		if (bolt.a > 0)
+			battery_corner(target->px, target->stride, bolt.quarter, bolt.a * 256);
 		if (menu_shown())
 			menu_draw(target->px, target->stride,
 				  l.state == LID_CLOSED ? art_quarter() : 0);

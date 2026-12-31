@@ -66,6 +66,8 @@ struct scene {
 	float latched;		/* deg/s when the spindle caught it */
 	int engaged, settled;
 	float open_from;
+	enum lid_state lit;	/* what the lamp was last placed by, */
+	float lamp, astray;	/* where, deg, and how far off it still is */
 };
 void scene_init(struct scene *s, const struct lid *l, int64_t t);
 /* The frame that is on the screen at time t; t_now is when the lid was read. */
@@ -84,9 +86,10 @@ void draw_slide(const struct slide *s, uint32_t *px, int stride, int y0, int y1)
 /* A touch, from the screen's directions to the covers' */
 void draw_to_cover(float x, float y, float *u, float *v);
 void draw_rows(const struct frame *f, uint32_t *px, int stride, int y0, int y1);
-/* W by H pixels, U0 and V0 from the top left as held; QUARTER turns clockwise */
+/* W by H pixels, U0 and V0 from the top left as held; QUARTER turns clockwise;
+ * A of 256 is how much it covers what is there */
 void draw_card(uint32_t *px, int stride, int quarter, const uint32_t *card, int w, int h,
-	       int u0, int v0);
+	       int u0, int v0, int a);
 void draw_text(uint32_t *px, int stride, int x, int y, int scale, uint32_t rgb,
 	       const char *s);
 #endif

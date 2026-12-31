@@ -88,7 +88,7 @@ void battery_bolt(uint32_t *px, int stride, int x, int y, int scale)
 				    rgb(.95f, .66f, .18f));
 }
 
-void battery_corner(uint32_t *px, int stride, int quarter)
+void battery_corner(uint32_t *px, int stride, int quarter, int a)
 {
 	enum { SCALE = 3, W = BOLT_W * SCALE + 20, H = BOLT_H * SCALE + 16 };
 	static uint32_t card[W * H];
@@ -97,5 +97,5 @@ void battery_corner(uint32_t *px, int stride, int quarter)
 		box(card, W, 0, 0, W, H, rgb(.055f, .06f, .09f));
 		battery_bolt(card, W, 10, 8, SCALE);
 	}
-	draw_card(px, stride, quarter, card, W, H, SIZE - W - 16, 16);
+	draw_card(px, stride, quarter, card, W, H, SIZE - W - 16, 16, a);
 }

@@ -142,7 +142,7 @@ static void icon(uint32_t *p, int x, int y, int size, const char *const *rows, u
 }
 
 void juke_draw(uint32_t *px, int stride, int quarter, const struct music_now *now, int shuffle,
-	       int repeat)
+	       int repeat, int a)
 {
 	static uint32_t strip[SIZE * TALL];
 	const uint32_t paper = rgb(.93f, .89f, .80f), dull = rgb(.50f, .49f, .47f);
@@ -185,5 +185,5 @@ void juke_draw(uint32_t *px, int stride, int quarter, const struct music_now *no
 		box(strip, EDGE_X + at - 24, 32, 48, 36, sliding ? bright : paper);
 	else
 		box(strip, EDGE_X + at - 6, dragging ? 32 : 38, 12, dragging ? 36 : 24, paper);
-	draw_card(px, stride, quarter, strip, SIZE, TALL, 0, SIZE - TALL);
+	draw_card(px, stride, quarter, strip, SIZE, TALL, 0, SIZE - TALL, a);
 }

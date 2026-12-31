@@ -305,5 +305,5 @@ void menu_draw(uint32_t *px, int stride, int q)
 	}
 	u0 = all() ? 48 : (SIZE - wide) / 2;
 	v0 = all() ? 8 : (SIZE - tall) / 2;
-	draw_card(px, stride, q, card, wide, tall, u0, v0);
+	draw_card(px, stride, q, card, wide, tall, u0, v0, 256);
 }
