@@ -10,7 +10,16 @@
 #define EDGE_X	40
 #define LEN	(SIZE - 2 * EDGE_X)
 
+#define ASK_US	15000000
+#define DIM_US	500000		/* the handle's way back, before the screen goes dark */
+
 static int down_before, dragging;
+static enum juke_hold hold;
+static int64_t asked;		/* since when */
+static int sliding, strayed;
+static float slid;		/* 0..1 */
+static float shown;		/* where the handle is drawn, 0..1 */
+static int glide;		/* frames for which it moves there softly */
 static float to;		/* 0..1 of the track */
 
 void juke_let_go(void)
@@ -36,6 +45,76 @@ int juke_touch(float u, float v, int down, const struct music_now *now)
 	return 1;
 }
 
+int juke_busy(void)
+{
+	return glide > 0;
+}
+
+enum juke_hold juke_held(void)
+{
+	return hold;
+}
+
+void juke_hold(int on)
+{
+	hold = on ? JUKE_DARK : JUKE_FREE;
+	dragging = sliding = 0;
+	slid = 0;
+	glide = 30;
+}
+
+void juke_ask(int64_t t)
+{
+	if (hold == JUKE_ASKS) {
+		juke_hold(1);
+	} else {
+		hold = JUKE_ASKS;
+		asked = t;
+		sliding = 0;
+		strayed = down_before;	/* a finger that was there already is no answer */
+		slid = 0;
+		glide = 30;
+	}
+}
+
+/* From the handle all the way along, in one go. */
+int juke_slide(float u, float v, int down)
+{
+	const int began = down && !down_before;
+	const float at = (u + LEN / 2.f) / LEN, near = SIZE / 2 - TALL - 20;
+
+	down_before = down;
+	if (!down || began)
+		strayed = 0;
+	if (began)
+		sliding = v > near && at < .12f;
+	if (!down || v < near - 100)
+		strayed |= sliding;
+	if (sliding && (!down || strayed)) {
+		sliding = 0;
+		glide = 30;
+	}
+	slid = sliding ? fmaxf(0, fminf(1, at)) : 0;
+	if (slid < .93f)
+		return 0;
+	juke_hold(0);
+	return 1;
+}
+
+void juke_hold_step(int64_t t)
+{
+	if (hold != JUKE_ASKS || (sliding && t - asked < 2 * ASK_US))
+		return;
+	if (t - asked > ASK_US && slid >= 0) {
+		sliding = 0;
+		slid = -1;		/* back to where the music is */
+		glide = 30;
+		asked = t - ASK_US - 1;
+	}
+	if (t - asked > ASK_US + DIM_US)
+		juke_hold(1);
+}
+
 static void box(uint32_t *p, int x, int y, int w, int h, uint32_t c)
 {
 	for (int j = y; j < y + h; j++)
@@ -48,23 +127,34 @@ void juke_draw(uint32_t *px, int stride, int quarter, const struct music_now *no
 	static uint32_t strip[SIZE * TALL];
 	const uint32_t paper = rgb(.93f, .89f, .80f), dull = rgb(.50f, .49f, .47f);
 	const uint32_t bright = rgb(.95f, .66f, .18f), off = rgb(.20f, .22f, .27f);
+	const int asks = hold == JUKE_ASKS && slid >= 0;
 	const float share = dragging ? to : now->len > 0 ? fminf(1, now->pos / now->len) : 0;
-	const int at = lrintf(share * LEN), pos = share * now->len, len = now->len;
+	const int pos = share * now->len, len = now->len;
+	int at;
 	char s[40];
 
+	if (glide > 0)
+		glide--;
+	shown += ((asks ? slid : share) - shown) * (glide && !sliding ? .2f : 1);
+	at = lrintf(shown * LEN);
 	memset(strip, 0, sizeof(strip));
-	if (now->loaded)
+	if (asks)
+		snprintf(s, sizeof(s), "SLIDE TO UNLOCK");
+	else if (now->loaded)
 		snprintf(s, sizeof(s), "%d/%d", now->track + 1, now->tracks);
 	else
 		snprintf(s, sizeof(s), "%s", now->failed ? "NO MUSIC" : "READING");
-	draw_text(strip, SIZE, EDGE_X, 6, 4, paper, s);
-	if (now->loaded) {
+	draw_text(strip, SIZE, asks ? (SIZE - 15 * 16 + 4) / 2 : EDGE_X, 6, 4, paper, s);
+	if (now->loaded && !asks) {
 		snprintf(s, sizeof(s), "%d:%02d/%d:%02d", pos / 60, pos % 60, len / 60, len % 60);
 		draw_text(strip, SIZE, SIZE - EDGE_X - (int)strlen(s) * 16 + 4, 6, 4,
 			  dragging ? bright : dull, s);
 	}
 	box(strip, EDGE_X, 44, LEN, 12, off);
 	box(strip, EDGE_X, 44, at, 12, now->playing || dragging ? bright : dull);
-	box(strip, EDGE_X + at - 6, dragging ? 32 : 38, 12, dragging ? 36 : 24, paper);
+	if (asks)
+		box(strip, EDGE_X + at - 24, 32, 48, 36, sliding ? bright : paper);
+	else
+		box(strip, EDGE_X + at - 6, dragging ? 32 : 38, 12, dragging ? 36 : 24, paper);
 	draw_card(px, stride, quarter, strip, SIZE, TALL, 0, SIZE - TALL);
 }

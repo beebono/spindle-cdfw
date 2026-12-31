@@ -311,15 +311,15 @@ static void conf_keep(int now)
 }
 
 /* The driver's steps are even to the eye already. */
-static void backlight(void)
+static void backlight(float percent)
 {
 	static float was = -1;
 	static int most;
 	FILE *f;
 
-	if (conf.brightness == was)
+	if (percent == was)
 		return;
-	was = conf.brightness;
+	was = percent;
 	if (!most && (f = fopen(BACKLIGHT "/max_brightness", "r"))) {
 		if (fscanf(f, "%d", &most) != 1)
 			most = 0;
@@ -327,7 +327,7 @@ static void backlight(void)
 	}
 	f = most ? fopen(BACKLIGHT "/brightness", "w") : NULL;
 	if (f)
-		fprintf(f, "%ld\n", lrintf(most * conf.brightness / 100));
+		fprintf(f, "%ld\n", lrintf(most * percent / 100));
 	if (!f || fclose(f))
 		perror("backlight");
 }
@@ -520,6 +520,8 @@ static int player_up(int64_t t)
 {
 	int g, d;
 
+	if (juke_held() != JUKE_FREE)
+		return juke && tune_at(&g, &d);
 	return juke && t >= browse_to && !(pick.down && pick.axis) && !pick.at &&
 	       (tune.playing || due == WHEN_READ || (tune.loaded && t - played < 10000000)) &&
 	       tune_at(&g, &d);
@@ -534,9 +536,9 @@ static void juke_seek(float by)
 static void pick_letter(int way);
 
 /* The shoulders act as they are let go, as both together are play and pause. */
+static int held, both;
 static void juke_key(int code, int down, int closed)
 {
-	static int held, both;
 	const int bit = code == BTN_TL ? 1 : code == BTN_TR ? 2 : 0;
 
 	if (bit && down) {
@@ -931,6 +933,8 @@ int main(int argc, char **argv)
 	enum { HALL, PAD, TOUCH, INPUTS };
 	struct pollfd in[INPUTS];
 	int hard = 0;			/* no crossfade into this game */
+	int64_t side_at = 0;		/* the side button is held since */
+	int64_t weighed = 0;		/* when the battery's current was last logged */
 	int closed, back = 1, gyro, redraw = 1, frames = 0, late = 0;
 	int64_t flipped = 0, checked = 0, cost = 0, worst = 0, began = 0, start = now_us();
 	enum lid_state was;
@@ -1015,7 +1019,7 @@ int main(int argc, char **argv)
 			usleep(wait - t);
 
 		while (read(in[HALL].fd, &ev, sizeof(ev)) == sizeof(ev)) {
-			if (ev.type == EV_KEY && ev.value &&
+			if (ev.type == EV_KEY && ev.value && juke_held() == JUKE_FREE &&
 			    (ev.code == KEY_VOLUMEUP || ev.code == KEY_VOLUMEDOWN))
 				for (int i = 0; i < n_params; i++)
 					if (params[i].v == (audio_phones() ? &conf.phones : &conf.volume))
@@ -1033,6 +1037,9 @@ int main(int argc, char **argv)
 			pick.at = 0;
 			menu_shut();
 			juke_let_go();
+			if (juke_held() != JUKE_FREE)
+				juke_hold(0);
+			side_at = 0;
 			if (!ev.value && lib.n && juke)
 				juke_put(WHEN_DOWN);
 			else if (!ev.value && lib.n)
@@ -1045,6 +1052,25 @@ int main(int argc, char **argv)
 				if (pad_map[i].code == ev.code)
 					pad = ev.value ? pad | 1u << pad_map[i].id :
 							 pad & ~(1u << pad_map[i].id);
+			if (juke_held() != JUKE_FREE) {
+				if (ev.code == BTN_THUMBR && ev.value)
+					juke_ask(now_us());
+				continue;
+			}
+			/* where there is a player to lock, the menu takes holding it */
+			if (ev.code == BTN_THUMBR && ev.value && lid.state == LID_CLOSED &&
+			    scene.settled && !menu_shown() && player_up(now_us())) {
+				side_at = now_us();
+				continue;
+			}
+			if (ev.code == BTN_THUMBR && !ev.value && side_at) {
+				side_at = 0;
+				held = both = 0;
+				juke_hold(1);
+				if (verbose)
+					printf("locked\n");
+				continue;
+			}
 			if (menu_shown())
 				spent |= pad;	/* it may close it */
 			menu_key(ev.code, ev.value, now_us());
@@ -1081,6 +1107,20 @@ int main(int argc, char **argv)
 				pick.y = ev.value;
 			else if (ev.type == EV_KEY && ev.code == BTN_TOUCH)
 				*(ev.value ? &begun : &ended) = 1;
+			if (ev.type == EV_SYN && juke_held() != JUKE_FREE) {
+				float u, v;
+
+				draw_to_cover(pick.x - SIZE / 2, pick.y - SIZE / 2, &u, &v);
+				finger = (finger || begun) && !ended;
+				if (juke_held() == JUKE_ASKS && juke_slide(u, v, finger)) {
+					played = now_us();
+					browse_to = 0;
+					if (verbose)
+						printf("unlocked\n");
+				}
+				begun = ended = 0;
+				continue;
+			}
 			if (ev.type == EV_SYN && menu_shown()) {
 				float x = pick.x - SIZE / 2, y = pick.y - SIZE / 2, u = x, v = y;
 
@@ -1120,6 +1160,13 @@ int main(int argc, char **argv)
 			redraw = 1;
 		}
 		t = now_us();
+		if (side_at && t - side_at > 500000) {
+			side_at = 0;
+			menu_toggle();
+			redraw = 1;
+		}
+		juke_hold_step(t);
+		redraw |= juke_held() == JUKE_ASKS || juke_busy();
 		if (t - checked > 500000) {
 			struct timespec old = conf_time;
 
@@ -1204,7 +1251,8 @@ int main(int argc, char **argv)
 		if (menu_step(l.state == LID_OPEN && !missing && !juke && core_ready(),
 			      l.state == LID_CLOSED, juke, audio_phones(), t))
 			core_restart();
-		backlight();
+		backlight(juke_held() == JUKE_DARK ? 0 : juke_held() == JUKE_ASKS ?
+			  fminf(20, conf.brightness) : conf.brightness);
 		/* what was pressed in the menu is not for the game, until let go */
 		spent = menu_shown() ? pad : spent & pad;
 		core_pad(menu_shown() || l.state == LID_CLOSED ? 0 : pad & ~spent);
@@ -1263,6 +1311,23 @@ int main(int argc, char **argv)
 				redraw = 1;
 			}
 		}
+		if (verbose && tune.playing && l.state == LID_CLOSED && t - weighed > 20000000) {
+			FILE *f = fopen("/sys/class/power_supply/sc27xx-fgu/current_now", "r");
+			int ua;
+
+			if (f && fscanf(f, "%d", &ua) == 1)
+				printf("playing with the screen %s, %s: %d mA\n",
+				       juke_held() == JUKE_DARK ? "dark" : "on",
+				       phones ? "headphones" : "speaker", ua / 1000);
+			if (f)
+				fclose(f);
+			weighed = t;
+		}
+		if (juke_held() == JUKE_DARK) {
+			flipped = 0;
+			poll(in, INPUTS, 200);
+			continue;
+		}
 		if (l.state == LID_CLOSED && frame.still && !redraw && !sliding &&
 		    !menu_busy() && !buzz) {
 			/* a still picture: sleep until something happens */
@@ -1282,7 +1347,7 @@ int main(int argc, char **argv)
 		} else {
 			run(draw_job);
 		}
-		if (frame.player > .9f && l.state != LID_OPENING)
+		if ((frame.player > .9f && l.state != LID_OPENING) || juke_held() != JUKE_FREE)
 			juke_draw(target->px, target->stride,
 				  l.state == LID_CLOSED ? art_quarter() : 0, &tune);
 		if (menu_shown())
@@ -1302,6 +1367,7 @@ int main(int argc, char **argv)
 		back = !back;
 	}
 	conf_keep(1);
+	backlight(conf.brightness);
 	rumble_set(0);
 	hurry(0);
 	core_stop();
