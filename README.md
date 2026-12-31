@@ -7,7 +7,7 @@ With the lid closed it shows the covers of your games. Opening the lid spins the
 and starts the game; closing it pauses and saves, and opening it again goes on from there.
 It plays music albums as well.
 
-**State:** nearly at its first beta, and running on two consoles. Games, saves, disc
+**State:** first beta, running on two consoles. Games, saves, disc
 swaps, music, USB-C headphones, sleep and file transfer over USB work.
 
 ## Build
@@ -169,16 +169,16 @@ the way along to unlock, or open the lid. The volume keys work while it asks for
 
 A game that is opened fades the music out; CROSSFADE in the menu makes it stop at once.
 
-## Not there yet
+## Left out on purpose
 
-- The CM4 does not stream the motion sensor to Linux, so the kernel's driver for it
-  gives nothing. `src/imu.c` reads the chip's registers through the CM4 instead.
-- An SD card put in after boot is not noticed.
-- The GPU is not used: `spindle` and the game draw with the CPU. Measured in one game,
-  drawing with Panfrost took more power, not less (194 mA against 181).
-
-There is no Wi-Fi or Bluetooth, on purpose: the drivers are not built and the
-module is never powered.
+- **Wi-Fi and Bluetooth.** The drivers are not built and the module is never powered.
+  Games and music go over by USB or SD card, and headphones plug into USB-C.
+- **The GPU.** The CPU draws everything. In the game it was measured with, drawing with
+  Panfrost took more power, not less (194 mA against 181).
+- **Changing SD cards while it runs.** A card is looked for at boot; after putting one in,
+  turn the console off and on.
+- **The kernel's motion sensor driver.** It gets no data from the CM4 here, so `src/imu.c`
+  asks for the sensor's registers through the CM4 itself. Following the lid needs no more.
 
 ## Layout
 
