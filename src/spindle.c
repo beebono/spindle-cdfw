@@ -1179,6 +1179,7 @@ int main(int argc, char **argv)
 	int overs = 0;
 	int tired = 0;			/* to be suspended once the game has stopped */
 	int64_t slept_till = 0, quiet = 0;
+	int dozed = 0;			/* was suspended with the lid open */
 	int64_t weighed = 0;		/* when the battery's current was last logged */
 	int closed, back = 1, gyro, redraw = 1, frames = 0, late = 0;
 	int64_t flipped = 0, checked = 0, cost = 0, worst = 0, began = 0, start = now_us();
@@ -1271,7 +1272,7 @@ int main(int argc, char **argv)
 				/* Hold while music plays, else sleep. The press that ended
 				 * that is seen here too. */
 				if (now_us() - slept_till < 1000000) {
-					;
+					dozed = tired = 0;
 				} else if (juke_held() != JUKE_FREE) {
 					juke_ask(now_us());
 				} else if (!tune.playing && due == NOT_DUE) {
@@ -1309,6 +1310,13 @@ int main(int argc, char **argv)
 			juke_let_go();
 			if (juke_held() != JUKE_FREE)
 				juke_hold(0);
+			/* Suspended while open, the switch can only wake it at its next
+			 * change, the closing. Back to sleep, now until it opens. */
+			if (dozed && now_us() - slept_till < 1000000) {
+				tired = ev.value;
+				if (tired && verbose)
+					printf("only the lid closing\n");
+			}
 			if (!ev.value && is_music(game))
 				juke_put(WHEN_DOWN);
 			else if (!ev.value && lib.n)
@@ -1533,6 +1541,7 @@ int main(int argc, char **argv)
 			pick.at = 0;
 			conf_keep(1);
 			hurry(0);
+			dozed = l.state != LID_CLOSED;
 			suspend(gyro, verbose);
 			slept_till = quiet = now_us();
 			if (juke_held() == JUKE_DARK)

@@ -1,0 +1,98 @@
+Subject: usb: musb: sprd: resume with the role the port has now
+
+The role was dropped for suspend and the same one put back on resume. But the
+TCPM is awake first, and when a cable was pulled meanwhile it has already set
+"none" by then: the port became a host again with nothing on it, VBUS on, and
+as the TCPM only tells of changes it stayed one. From then on each suspend
+failed with "trying to suspend as a_idle while active", until something was
+plugged in and out. Keep what the TCPM says before this is resumed, and
+resume with that.
+
+---
+--- a/drivers/usb/musb/sprd.c
++++ b/drivers/usb/musb/sprd.c
+@@ -7,6 +7,7 @@
+ #include <linux/delay.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+@@ -22,7 +23,9 @@
+ 	struct phy *phy;
+ 	struct clk *clk;
+ 	enum usb_role role;
+-	enum usb_role role_suspended;
++	enum usb_role role_suspended;	/* to be set on resume */
++	bool suspended;
++	struct mutex lock;		/* the three above */
+ 	struct usb_role_switch *role_sw;
+ 	struct regulator *vbus;
+ };
+@@ -128,7 +131,18 @@
+ 
+ static int musb_usb_role_sx_set(struct usb_role_switch *sw, enum usb_role role)
+ {
+-	return sprd_otg_switch_set(usb_role_switch_get_drvdata(sw), role);
++	struct sprd_glue *glue = usb_role_switch_get_drvdata(sw);
++
++	guard(mutex)(&glue->lock);
++
++	/* The TCPM is awake before this is, and may tell of a cable that came
++	 * or went meanwhile: that is the role to resume with. */
++	if (glue->suspended) {
++		glue->role_suspended = role;
++		return 0;
++	}
++
++	return sprd_otg_switch_set(glue, role);
+ }
+ 
+ static enum usb_role musb_usb_role_sx_get(struct usb_role_switch *sw)
+@@ -331,6 +345,7 @@
+ 		return -ENOMEM;
+ 
+ 	glue->dev = dev;
++	mutex_init(&glue->lock);
+ 	pdata = devm_kzalloc(dev, sizeof(*pdata), GFP_KERNEL);
+ 	if (!pdata)
+ 		return -ENOMEM;
+@@ -426,10 +441,12 @@
+ 	struct sprd_glue *glue = dev_get_drvdata(dev);
+ 
+ 	/* No musb yet means no phy powered and nothing to tear down. */
+-	if (!glue->musb || glue->role == USB_ROLE_NONE)
++	if (!glue->musb)
+ 		return 0;
+ 
++	guard(mutex)(&glue->lock);
+ 	glue->role_suspended = glue->role;
++	glue->suspended = true;
+ 
+ 	return sprd_otg_switch_set(glue, USB_ROLE_NONE);
+ }
+@@ -437,19 +454,19 @@
+ static int sprd_musb_resume(struct device *dev)
+ {
+ 	struct sprd_glue *glue = dev_get_drvdata(dev);
+-	enum usb_role role = glue->role_suspended;
+ 
+-	if (role == USB_ROLE_NONE)
++	if (!glue->musb)
+ 		return 0;
+ 
+-	glue->role_suspended = USB_ROLE_NONE;
++	guard(mutex)(&glue->lock);
++	glue->suspended = false;
+ 
+ 	/*
+ 	 * The TCPM only notifies on a role *change*, so it will not re-assert
+ 	 * the role it already believes is current -- restoring it here is what
+ 	 * keeps a cable that stayed plugged in across suspend working.
+ 	 */
+-	return sprd_otg_switch_set(glue, role);
++	return sprd_otg_switch_set(glue, glue->role_suspended);
+ }
+ 
+ /*
