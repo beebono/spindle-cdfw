@@ -215,6 +215,37 @@ int music_tunes(const char *path)
 	return n;
 }
 
+int music_cue(const char *path, const char *to)
+{
+	static struct disc_tracks d;	/* the core's thread's */
+	const float room = 79.5f * 60;
+	float len = 0;
+	int n = 0;
+	FILE *f;
+
+	pthread_mutex_lock(&listing);
+	if (list(path, &d))
+		d.n = 0;
+	pthread_mutex_unlock(&listing);
+	f = d.n && d.songs ? fopen(to, "w") : NULL;
+	for (int i = 0; f && i < d.n && n < 99; i++) {
+		const char *song = d.file[d.t[i].file], *dot = strrchr(song, '.');
+		const float secs = song_on_cd(song);
+
+		if (secs < 4 || strchr(song, '"') || len + secs + 2 > room) {
+			fprintf(stderr, "music: %s is not on the CD: %s\n", song, secs < 4 ?
+				"not 44.1 kHz" : "no room");
+			continue;
+		}
+		len += secs;
+		fprintf(f, "FILE \"%s\" %s\n  TRACK %02d AUDIO\n    INDEX 01 00:00:00\n", song,
+			strcasecmp(dot, ".wav") ? "MP3" : "WAVE", ++n);
+	}
+	if (f && fclose(f))
+		n = 0;
+	return n;
+}
+
 /* --- reading it, on the reader's thread --- */
 
 static struct disc_tracks disc;

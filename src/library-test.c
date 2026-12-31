@@ -20,7 +20,9 @@ int main(int argc, char **argv)
 	if (argc > 2)
 		library_albums(&l, roots, 1);
 	for (int i = 0; i < l.n; i++) {
-		printf("%s\n", l.game[i].name);
+		static const char *const takes[] = { "", " *GAME", " *JUKE", " *BOTH" };
+
+		printf("%s%s\n", l.game[i].name, takes[l.game[i].swaps]);
 		for (int d = 0; d < l.game[i].discs; d++) {
 			const struct disc *x = &l.game[i].disc[d];
 

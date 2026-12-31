@@ -73,6 +73,7 @@ within a few seconds.
 | `Game/Game.cue` with its `.bin` files | the same; folders only keep things tidy |
 | `Game (Disc 1).chd`, `Game (Disc 2).chd` | one game of two discs |
 | `Game.m3u` | one game, of the discs it lists |
+| `Game.m3u` with a line `*GAME`, `*JUKE` or `*BOTH` | a game that takes other discs too, see below |
 | `boxart/Game.jpg` or `.png` | its cover |
 | `media/Game.jpg` or `.png` | its disc's label |
 
@@ -96,6 +97,23 @@ No BIOS file is needed: arqPSX's own open one is used.
 - **Play:** open the lid. The disc follows it, and the game starts or goes on.
 - **Stop:** close the lid. The game pauses and is saved.
 - **Swap discs:** close the lid, swipe up or down to the other disc, and open it again.
+
+Some games read any disc that is put in, such as Vib-Ribbon with a music CD, or Monster
+Rancher. Give such a game an `.m3u` with its own disc, and a line for what it takes:
+
+```
+Vib-Ribbon (Europe).chd
+*JUKE
+```
+
+`*GAME` is the discs of all games; `*JUKE` is all that has music, your albums and the games
+with audio tracks; `*BOTH` is everything. Its cover says MULTIDISC. Once it has been started,
+all those discs, marked SWAP, are above and below its own, the last one used next to it; L1
+and R1 go by letter among them. Choose one when the game asks for it, and its own disc when it
+wants that back.
+
+An album goes in as an audio CD, so it ends at 79 minutes. Songs that do not fit are left out,
+and so are those that are not 44.1 kHz.
 
 The side button shows a menu, with the lid open or closed: volume, brightness, how strongly
 the game and the disc shake the console, and, in a game, a restart (hold right or Cross).

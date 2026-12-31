@@ -15,6 +15,9 @@
  *
  * A picture for one disc of a set is named after that disc's image.
  *
+ * A line of *GAME, *JUKE or *BOTH in a .m3u says that the game takes other discs too: all
+ * that this mode lists, an album being an audio CD.
+ *
  *   music/Album/01 Song.mp3       an album, of the songs in a folder; .wav too
  *   music/Song.mp3                one of the album "Unsorted"
  *
@@ -29,11 +32,13 @@ struct disc {
 	char cover[PATH_LEN], label[PATH_LEN];	/* pictures, or "" */
 	int64_t drawn;		/* when those were made */
 	int tunes;		/* songs of an album; of a disc once it was asked for */
+	int album;		/* its path is a folder, or several with line ends between */
 };
 struct game {
 	char name[160];		/* its saves are called this */
-	int album;		/* it is one: its disc's path is its folder, or several
-				 * with line ends between */
+	int album;		/* it is one: so is its disc */
+	enum swaps { OWN_ONLY, ANY_GAME, ANY_MUSIC, ANY_DISC } swaps;	/* what else it takes */
+	int guest;		/* its last disc is one of those */
 	int discs;
 	struct disc disc[MAX_DISCS];
 };

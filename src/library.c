@@ -231,8 +231,10 @@ static void read_list(struct library *l, struct files *all, struct file *m3u,
 {
 	char line[PATH_LEN], set[160];
 	FILE *in = fopen(m3u->path, "r");
+	static const char *const takes[] = { "*GAME", "*JUKE", "*BOTH" };
 	struct game *g = NULL;
 	int number = 0;
+	enum swaps swaps = OWN_ONLY;
 
 	while (in && fgets(line, sizeof(line), in)) {
 		char path[PATH_LEN * 2], *whole;
@@ -243,6 +245,16 @@ static void read_list(struct library *l, struct files *all, struct file *m3u,
 			memmove(line, line + 3, strlen(line + 3) + 1);
 		if (!*line || *line == '#')
 			continue;
+		if (*line == '*') {
+			line[strcspn(line, " \t")] = 0;
+			for (int i = 0; i < 3; i++)
+				if (!strcasecmp(line, takes[i]))
+					swaps = ANY_GAME + i;
+			if (!swaps)
+				fprintf(stderr, "library: %s: %s is none of *GAME, *JUKE and *BOTH\n",
+					m3u->path, line);
+			continue;
+		}
 		number++;
 		if (*line == '/')
 			copy(path, sizeof(path), line);
@@ -272,6 +284,8 @@ static void read_list(struct library *l, struct files *all, struct file *m3u,
 	}
 	if (in)
 		fclose(in);
+	if (g)
+		g->swaps = swaps;
 }
 
 static int by_title(const void *a, const void *b)
@@ -379,7 +393,7 @@ static void add_album(struct library *l, const char *name, const char *path, con
 	struct disc *d = &g->disc[0];
 	struct stat st;
 
-	g->album = g->discs = 1;
+	g->album = g->discs = d->album = 1;
 	copy(d->path, sizeof(d->path), path);
 	copy(d->title, sizeof(d->title), name);
 	d->number = 1;

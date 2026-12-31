@@ -24,6 +24,7 @@ struct art {
 	const char *title;
 	int palette, number, of;	/* the placeholder's; the NUMBERth disc of OF */
 	int says;			/* what disc it says it is, in a set */
+	enum { PLAIN, MULTI, SWAP } as;	/* a game that takes others' discs; one of those */
 	const char *cover, *label;	/* pictures, or "" */
 };
 struct slot {

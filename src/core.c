@@ -18,6 +18,7 @@
 #include "core.h"
 #include "imu.h"
 #include "libretro.h"
+#include "music.h"
 
 #define PANEL_HZ	60.27
 #define SWAP_FRAMES	60	/* the lid's open time a game gets to see */
@@ -265,7 +266,8 @@ static void *read_file(const char *path, size_t *n)
 	return b;
 }
 
-struct head { char magic[8]; uint32_t disc, size; };	/* a state file's start */
+/* A state file's start; then the state, and the path of the disc if it was a guest. */
+struct head { char magic[8]; uint32_t disc, size; };
 #define MAGIC "SPINDL1"
 
 static void save_card(void)
@@ -281,27 +283,37 @@ static void save_card(void)
 static void save_all(void)
 {
 	struct head h = { MAGIC, have_disc, p_retro_serialize_size() };
-	void *b = malloc(h.size);
+	const char *guest = have->guest && have_disc == have->discs - 1 ? have->disc[have_disc].path : "";
+	char *b = malloc(h.size + PATH_LEN);
 
 	save_card();
-	if (b && p_retro_serialize(b, h.size))
-		write_file(file_of(have, "state"), &h, sizeof(h), b, h.size);
-	else
+	if (b && p_retro_serialize(b, h.size)) {
+		memcpy(b + h.size, guest, strlen(guest));
+		write_file(file_of(have, "state"), &h, sizeof(h), b, h.size + strlen(guest));
+	}
+	else {
 		fprintf(stderr, "core: no state of %s\n", have->name);
+	}
 	free(b);
 }
 
-int core_last_disc(const struct game *g, int64_t *when)
+int core_last_disc(const struct game *g, int64_t *when, char *guest)
 {
 	struct head h = { 0 };
 	struct stat st;
-	int fd = open(file_of(g, "state"), O_RDONLY | O_CLOEXEC), ok;
+	int fd = open(file_of(g, "state"), O_RDONLY | O_CLOEXEC), ok, n;
 
 	if (fd < 0)
 		return -1;
-	ok = read(fd, &h, sizeof(h)) == sizeof(h) && !strcmp(h.magic, MAGIC) &&
-	     (int)h.disc < g->discs && !fstat(fd, &st);
+	ok = read(fd, &h, sizeof(h)) == sizeof(h) && !strcmp(h.magic, MAGIC) && !fstat(fd, &st);
+	*guest = 0;
+	n = ok ? pread(fd, guest, PATH_LEN - 1, sizeof(h) + (off_t)h.size) : 0;
+	guest[n > 0 ? n : 0] = 0;
 	close(fd);
+	if (*guest)
+		h.disc = g->discs;
+	else
+		ok = ok && (int)h.disc < g->discs;
 	if (ok && when)
 		*when = st.st_mtime;
 	return ok ? (int)h.disc : -1;
@@ -345,7 +357,39 @@ static void reset(void)
 	atomic_store(&motors, 0);
 }
 
-/* "disc" is the one asked for, then the one that is in. */
+/* The image of a disc; of an album, a sheet that makes a CD of it. */
+static int image_of(const struct game *g, int i, char *path)
+{
+	if (!g->disc[i].album) {
+		snprintf(path, PATH_LEN, "%s", g->disc[i].path);
+		return 0;
+	}
+	snprintf(path, PATH_LEN, "%s", file_of(g, "cue"));
+	return music_cue(g->disc[i].path, path) ? 0 : -1;
+}
+
+/* What is in the state file B, if anything: the disc that was in the drive, or -1 if that
+ * is not one of G's as it is now. */
+static int saved(const struct game *g, const uint8_t *b, size_t n, struct head *h, int *disc)
+{
+	const int own = g->discs - g->guest;
+	size_t rest;
+
+	if (!b || n <= sizeof(*h))
+		return 0;
+	memcpy(h, b, sizeof(*h));
+	if (strcmp(h->magic, MAGIC) || h->size > n - sizeof(*h))
+		return 0;
+	rest = n - sizeof(*h) - h->size;
+	*disc = h->disc;
+	if (rest)
+		*disc = g->guest && rest == strlen(g->disc[own].path) &&
+			!memcmp(b + n - rest, g->disc[own].path, rest) ? own : -1;
+	return *disc < own || rest;
+}
+
+/* "disc" is the one asked for, then the one that is in, or -1 if the game has yet to
+ * notice that it is another. */
 static int load(const struct game *g, int *disc, int *is_fresh)
 {
 	struct retro_game_info info = { .path = g->disc[0].path };
@@ -354,12 +398,17 @@ static int load(const struct game *g, int *disc, int *is_fresh)
 	uint8_t *b;
 	size_t n;
 	void *card;
+	int was;
 
 	if (g->discs > 1) {
 		char list[MAX_DISCS * (PATH_LEN + 1)] = "";
 
 		for (int i = 0; i < g->discs; i++) {
-			strcat(list, g->disc[i].path);
+			char path[PATH_LEN];
+
+			if (image_of(g, i, path))
+				return -1;
+			strcat(list, path);
 			strcat(list, "\n");
 		}
 		info.path = file_of(g, "m3u");
@@ -385,21 +434,18 @@ static int load(const struct game *g, int *disc, int *is_fresh)
 
 	*is_fresh = 1;
 	b = read_file(file_of(g, "state"), &n);
-	if (b && n > sizeof(h)) {
-		memcpy(&h, b, sizeof(h));
-		if (!strcmp(h.magic, MAGIC) && h.size == n - sizeof(h) && (int)h.disc < g->discs) {
-			/* its disc first: the state does not bring it */
-			if ((!h.disc || !put_in(h.disc, 0)) &&
-			    p_retro_unserialize(b + sizeof(h), h.size)) {
-				*is_fresh = 0;
-				*disc = h.disc;
-			}
-			if (*is_fresh)
-				fprintf(stderr, "core: the state of %s does not load; starting it\n",
-					g->name);
+	if (saved(g, b, n, &h, &was)) {
+		/* its disc first: the state does not bring it */
+		if ((was <= 0 || !put_in(was, 0)) && p_retro_unserialize(b + sizeof(h), h.size)) {
+			*is_fresh = 0;
+			*disc = was;
 		}
+		if (*is_fresh)
+			fprintf(stderr, "core: the state of %s does not load; starting it\n", g->name);
 	}
 	free(b);
+	if (*is_fresh && g->guest && *disc == g->discs - 1)
+		*disc = 0;		/* it cannot start from that */
 	if (*is_fresh && g->discs > 1) {
 		/* the core always loads the first one: boot from ours instead */
 		if (put_in(*disc, 0))
@@ -474,7 +520,7 @@ static void *work(void *arg)
 				now_disc = disc;
 				ok = !load(g, &now_disc, &is_fresh);
 			}
-			if (ok && now_disc != disc && !put_in(disc, SWAP_FRAMES))
+			if (ok && now_disc != disc && !(is_fresh && g->guest) && !put_in(disc, SWAP_FRAMES))
 				now_disc = disc;
 			fprintf(stderr, "core: %s, disc %d, %s, in %.0f ms\n", g->name, now_disc + 1,
 				!ok ? "failed" : is_fresh ? "started" : "resumed",
@@ -493,8 +539,17 @@ static void *work(void *arg)
 			continue;
 		}
 		if (have && restart) {
+			const int guest = have->guest && have_disc == have->discs - 1;
+
 			restart = 0;
 			pthread_mutex_unlock(&lock);
+			if (guest && !put_in(0, 0)) {	/* it does not start from that */
+				pthread_mutex_lock(&lock);
+				if (want_disc == have_disc)
+					want_disc = 0;
+				have_disc = 0;
+				pthread_mutex_unlock(&lock);
+			}
 			reset();
 			fprintf(stderr, "core: %s restarted from disc %d\n", have->name, have_disc + 1);
 			pthread_mutex_lock(&lock);

@@ -22,6 +22,9 @@ struct music_now {
 };
 
 int music_tunes(const char *path);	/* how many, without a look at what they sound like */
+/* Writes a cue sheet to TO that makes an audio CD of an album, in the order it is played in.
+ * Returns its tracks: as many as there is room for, of the songs that can be on one. */
+int music_cue(const char *path, const char *to);
 void music_start(void);
 /* Stops what plays. LISTED: the track to begin with, or -1 for what the order says. */
 void music_load(const char *path, int fade_ms, int listed);

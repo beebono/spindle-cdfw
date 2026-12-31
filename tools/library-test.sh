@@ -21,6 +21,8 @@ touch "Tale (Disc 1 of 2) (Rev 1).chd" "Tale (Disc 2 of 2) (Rev 1).chd"
 mkdir lists; touch "lists/Long (Disc 1).chd" "lists/Long (Disc 2).chd"
 printf '#EXTM3U\r\nlists/Long (Disc 1).chd\r\nlists/Long (Disc 2).chd\r\n' >"Long.m3u"
 touch "Car.chd" "Car 2.chd" boxart/Car.png; printf 'Car 2.chd\nCar.chd\ngone.chd\n' >"Car 2.m3u"
+# games that take other discs
+touch Ribbon.chd Monster.chd Odd.chd; printf 'Ribbon.chd\r\n*JUKE\r\n' >Ribbon.m3u; printf 'Monster.chd\n*both \n' >Monster.m3u; printf 'Odd.chd\n*ALL\n' >Odd.m3u
 # not games, or games twice
 touch notes.txt .hidden.chd "._Rayman.chd" loose.bin saves/Rayman.srm Rayman.iso "Discworld.cue" "Discworld.iso"
 
@@ -42,8 +44,14 @@ Epic (USA)
 Long
   1 lists/Long (Disc 1).chd [Long] - -
   2 lists/Long (Disc 2).chd [Long] - -
+Monster *BOTH
+  1 Monster.chd [Monster] - -
+Odd
+  1 Odd.chd [Odd] - -
 Rayman
   1 Rayman.chd [Rayman] boxart/Rayman.JPG media/rayman.png
+Ribbon *JUKE
+  1 Ribbon.chd [Ribbon] - -
 Saga
   1 Saga/Saga - Disc 1.cue [Saga] - -
   2 Saga/Saga - Disc 2.cue [Saga] - -

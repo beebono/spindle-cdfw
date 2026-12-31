@@ -467,6 +467,11 @@ static void backlight(float percent)
 static struct library lib;
 static struct art *arts;	/* of every disc, in the library's order */
 static int game, *disc;		/* what is chosen: a game, and of each its disc */
+/* The discs that can be put into a game that takes others': all there are, by title, and
+ * those of them that one takes. They come after its own ones, the last used first. */
+static struct disc *guests;
+static int n_guests, guest_art;	/* the first one's id */
+static struct guest_list { int *at, n; } *takes;	/* of each game; none before it was started */
 static struct {
 	int down, axis;		/* a finger; 1 along the games, 2 along the discs */
 	float x, y, x0, y0;	/* on the screen */
@@ -484,8 +489,22 @@ static struct {
 
 #define STEP	(SIZE + GAP)	/* from one cover to the next */
 
+static int discs_of(int g)
+{
+	return lib.game[g].discs + takes[g].n;
+}
+
+static const struct disc *disc_at(int g, int d)
+{
+	const int own = lib.game[g].discs;
+
+	return d < own ? &lib.game[g].disc[d] : &guests[takes[g].at[d - own]];
+}
+
 static int art_of(int g, int d)
 {
+	if (g < lib.n && d >= lib.game[g].discs)
+		return guest_art + takes[g].at[d - lib.game[g].discs];
 	for (int i = 0; i < g; i++)
 		d += lib.game[i].discs;
 	return d;
@@ -499,7 +518,7 @@ static int beside(int games, int discs)
 	if (g < 0 || g >= lib.n)
 		return -1;
 	d = disc[g] + discs;
-	return d < 0 || d >= lib.game[g].discs ? -1 : art_of(g, d);
+	return d < 0 || d >= discs_of(g) ? -1 : art_of(g, d);
 }
 
 /* The one some steps from the chosen one, along the way they are being slid. */
@@ -508,31 +527,39 @@ static int along(int steps)
 	return pick.axis == 2 ? beside(0, steps) : beside(steps, 0);
 }
 
+/* Whether another's disc is chosen: they are a long row too, of discs. */
+static int among_guests(void)
+{
+	return lib.n && disc[game] >= lib.game[game].discs;
+}
+
 /* Titles are sorted without regard to case; all before A count as one letter,
  * and so do all after Z. */
-static int letter(int g)
+static int letter(int i)
 {
-	int c = tolower((unsigned char)lib.game[g].disc[0].title[0]);
+	int c = tolower((unsigned char)(among_guests() ? disc_at(game, i) : &lib.game[i].disc[0])->title[0]);
 
 	return c < 'a' ? 'a' - 1 : c > 'z' ? 'z' + 1 : c;
 }
 
-/* The first game of the next letter; or back to the first of this one, and
+/* The first game, or guest, of the next letter; or back to the first of this one, and
  * from there of the one before. The chosen one if there is none. */
 static int by_letter(int way)
 {
-	int g = game;
+	const int guest = among_guests(), first = guest ? lib.game[game].discs : 0;
+	const int end = guest ? discs_of(game) : lib.n, now = guest ? disc[game] : game;
+	int i = now;
 
 	if (way > 0) {
-		while (g < lib.n && letter(g) == letter(game))
-			g++;
-		return g < lib.n ? g : game;
+		while (i < end && letter(i) == letter(now))
+			i++;
+		return i < end ? i : now;
 	}
-	if (g > 0)
-		g--;
-	while (g > 0 && letter(g - 1) == letter(g))
-		g--;
-	return g;
+	if (i > first)
+		i--;
+	while (i > first && letter(i - 1) == letter(i))
+		i--;
+	return i;
 }
 
 /* The left or upper one of the two covers in view, in steps from the chosen. */
@@ -565,10 +592,20 @@ static void look_ahead(void)
 		} else {
 			if (pick.from >= 0)
 				WANT(pick.from);
+			if (among_guests()) {
+				WANT(beside(0, 1));
+				WANT(beside(0, -1));
+				WANT(beside(0, by_letter(1) - disc[game]));
+				WANT(beside(0, by_letter(-1) - disc[game]));
+				WANT(beside(0, 2));
+				WANT(beside(0, -2));
+			}
 			WANT(beside(1, 0));
 			WANT(beside(-1, 0));
-			WANT(beside(by_letter(1) - game, 0));
-			WANT(beside(by_letter(-1) - game, 0));
+			if (!among_guests()) {
+				WANT(beside(by_letter(1) - game, 0));
+				WANT(beside(by_letter(-1) - game, 0));
+			}
 			WANT(beside(0, 1));
 			WANT(beside(0, -1));
 			WANT(beside(2, 0));
@@ -808,6 +845,106 @@ static void juke_key(int code, int down, int closed)
 	}
 }
 
+static int by_name(const void *a, const void *b)
+{
+	const struct disc *x = a, *y = b;
+	int d = strcasecmp(x->title, y->title);
+
+	return d ? d : x->number != y->number ? x->number - y->number : strcmp(x->path, y->path);
+}
+
+/* Fills TAKES for G, which was started. The one at PATH comes first; that is 1 if it is there. */
+static int take_guests(int g, const char *path)
+{
+	const struct game *to = &lib.game[g];
+	struct guest_list *l = &takes[g];
+
+	if (mode == JUKE || !to->swaps || to->discs == MAX_DISCS)
+		return 0;
+	if (!l->at)
+		l->at = calloc(n_guests + 1, sizeof(*l->at));
+	if (!l->at)
+		die("the library");
+	l->n = 0;
+	for (int first = 1; first >= 0; first--)
+		for (int i = 0; i < n_guests; i++) {
+			const struct disc *d = &guests[i];
+			int skip = (strcmp(d->path, path) == 0) != first ||
+				   (to->swaps == ANY_GAME && d->album) || (to->swaps == ANY_MUSIC && d->tunes < 2);
+
+			for (int k = 0; k < to->discs; k++)
+				skip |= !strcmp(d->path, to->disc[k].path);
+			if (!skip)
+				l->at[l->n++] = i;
+		}
+	return l->n && !strcmp(guests[l->at[0]].path, path);
+}
+
+/* All that any game could take. The library is that of the games, with albums or without. */
+static void find_guests(const struct library *of)
+{
+	struct library albums = { 0 };
+	int music = 0, n = 0;
+
+	free(guests);
+	guests = NULL;
+	n_guests = 0;
+	for (int i = 0; i < of->n; i++) {
+		music |= of->game[i].swaps == ANY_MUSIC;
+		n_guests |= of->game[i].swaps;
+	}
+	if (!n_guests || mode == JUKE) {
+		n_guests = 0;
+		return;
+	}
+	if (mode == GAMES)
+		library_albums(&albums, roots, ROOTS);
+	for (int k = 0; k < 2; k++) {
+		const struct library *l = k ? &albums : of;
+
+		for (int i = 0; i < l->n; i++)
+			n += l->game[i].discs;
+	}
+	guests = calloc(n + 1, sizeof(*guests));
+	if (!guests)
+		die("the library");
+	n_guests = 0;
+	for (int k = 0; k < 2; k++) {
+		const struct library *l = k ? &albums : of;
+
+		for (int i = 0; i < l->n; i++)
+			for (int j = 0; j < l->game[i].discs; j++) {
+				struct disc *d = &guests[n_guests++];
+
+				*d = l->game[i].disc[j];
+				if (l->game[i].discs == 1)
+					d->number = 0;
+				if (d->album)
+					d->tunes = 2;	/* one song is an audio CD too */
+				else if (music)
+					d->tunes = music_tunes(d->path);
+			}
+	}
+	library_free(&albums);
+	qsort(guests, n_guests, sizeof(*guests), by_name);
+}
+
+/* The chosen disc into the drive, as the lid opens. */
+static void put_in_drive(void)
+{
+	struct game g = lib.game[game];
+	char path[PATH_LEN] = "";
+
+	if (among_guests()) {
+		g.disc[g.discs] = *disc_at(game, disc[game]);
+		snprintf(path, sizeof(path), "%s", g.disc[g.discs].path);
+		disc[game] = g.discs++;
+		g.guest = 1;
+	}
+	core_want(&g, disc[game]);
+	take_guests(game, path);	/* started now; and this one next to its own */
+}
+
 /* Look what is there. At the start, "first", goes to where it was left. */
 static void take_library(int first)
 {
@@ -816,7 +953,10 @@ static void take_library(int first)
 					 "NO GAMES YET|COPY THEM OVER|BY USB";
 	struct library old = lib, found;
 	struct art *old_arts = arts;
-	int *old_disc = disc, was = game, n = 0;
+	int *old_disc = disc, was = game, n = 0, swaps = 0;
+	struct guest_list *old_takes = takes;
+	struct disc *old_guests;
+	char (*old_guest)[PATH_LEN] = calloc(old.n + 1, PATH_LEN);
 	int64_t newest = 0;
 
 	library_scan(&found, roots, ROOTS);
@@ -825,26 +965,38 @@ static void take_library(int first)
 		only_music(&found);
 	if (mode != GAMES)
 		library_albums(&found, roots, ROOTS);
-	if (!first && !other && found.n == old.n &&
+	for (int i = 0; i < found.n; i++)
+		swaps |= found.game[i].swaps;
+	/* what such games take may have changed all the same */
+	if (!first && !other && found.n == old.n && !swaps &&
 	    (!found.n || !memcmp(found.game, old.game, found.n * sizeof(*found.game)))) {
 		lib.stamp = found.stamp;
 		library_free(&found);
+		free(old_guest);
 		return;
 	}
+	for (int i = 0; old_guest && i < old.n; i++)
+		if (old_disc[i] >= old.game[i].discs)
+			strcpy(old_guest[i], guests[old_takes[i].at[old_disc[i] - old.game[i].discs]].path);
+	old_guests = guests;	/* the pictures' names are in there, until art_set() is back */
+	guests = NULL;
+	find_guests(&found);
 	for (int i = 0; i < found.n; i++)
 		n += found.game[i].discs;
-	arts = calloc(n + 1, sizeof(*arts));
+	arts = calloc(n + n_guests + 1, sizeof(*arts));
 	disc = calloc(found.n + 1, sizeof(*disc));
-	if (!arts || !disc)
+	takes = calloc(found.n + 1, sizeof(*takes));
+	if (!arts || !disc || !takes || !old_guest)
 		die("the library");
 	lib = found;
 	game = 0;
-	arts[0] = (struct art){ empty, 2, 1, 0, 1, "", "" };
+	arts[0] = (struct art){ empty, 2, 1, 0, 1, PLAIN, "", "" };
 	for (int i = 0, k = 0; i < lib.n; i++) {
 		const struct game *g = &lib.game[i];
 		unsigned int hash = 5381;
 		int64_t when = 0;
-		int d = mode == JUKE || g->album ? -1 : core_last_disc(g, &when);
+		char guest[PATH_LEN] = "";
+		int d = mode == JUKE || g->album ? -1 : core_last_disc(g, &when, guest);
 
 		for (const char *p = g->name; *p; p++)
 			hash = hash * 33 ^ (unsigned char)*p;
@@ -852,24 +1004,47 @@ static void take_library(int first)
 			newest = when;
 			game = i;
 		}
+		if (d >= 0 && !take_guests(i, guest) && d >= g->discs)
+			d = 0;			/* it is gone */
 		disc[i] = d < 0 ? 0 : d;
 		for (int j = 0; !first && j < old.n; j++)
 			if (!strcmp(old.game[j].name, g->name)) {
-				if (old_disc[j] < g->discs)
+				if (*old_guest[j]) {
+					if (d >= 0 && take_guests(i, old_guest[j]))
+						disc[i] = g->discs;
+				} else if (old_disc[j] < g->discs && !(other && d >= g->discs)) {
 					disc[i] = old_disc[j];
+				}
 				if (j == was)
 					game = i;
 			}
 		for (int j = 0; j < g->discs; j++)
 			arts[k++] = (struct art){ g->disc[j].title, hash >> 4, j + 1, g->discs,
-						  g->disc[j].number, g->disc[j].cover, g->disc[j].label };
+						  g->disc[j].number, g->swaps && mode != JUKE ? MULTI : PLAIN,
+						  g->disc[j].cover, g->disc[j].label };
 	}
-	art_set(arts, n);
+	guest_art = n;
+	for (int i = 0; i < n_guests; i++) {
+		const struct disc *d = &guests[i];
+		unsigned int hash = 5381;
+
+		for (const char *p = d->title; *p; p++)
+			hash = hash * 33 ^ (unsigned char)*p;
+		arts[n + i] = (struct art){ d->title, hash >> 4, d->number ? d->number : 1,
+					    d->number ? 2 : 1, d->number, SWAP, d->cover, d->label };
+	}
+	art_set(arts, n + n_guests);
 	look_ahead();
+	for (int i = 0; i < old.n; i++)
+		free(old_takes[i].at);
 	library_free(&old);
+	free(old_takes);
+	free(old_guests);
+	free(old_guest);
 	free(old_arts);
 	free(old_disc);
-	fprintf(stderr, "library: %d games, %d discs\n", lib.n, n);
+	fprintf(stderr, "library: %d games, %d discs", lib.n, n);
+	fprintf(stderr, n_guests ? ", %d to swap in\n" : "\n", n_guests);
 }
 
 /* Files come over USB at any time: look again once they have settled. */
@@ -907,10 +1082,10 @@ static const struct picture *message(const char *a, const char *b)
 /* Chooses the one that is mostly in view, wherever they are gliding to. */
 static void pick_catch(void)
 {
-	if (pick.at && pick.axis == 1 && pick.from < 0) {
+	if (pick.at && pick.axis && pick.from < 0) {
 		int steps = lrintf(-pick.at / STEP);
 
-		game += steps;
+		*(pick.axis == 2 ? &disc[game] : &game) += steps;
 		pick.at += steps * STEP;
 	} else {
 		pick.at = 0;
@@ -923,12 +1098,13 @@ static void pick_catch(void)
 
 static void pick_touched(int64_t t)
 {
-	const int was = game, moving = pick.far && fabsf(pick.at) > 20 && pick.axis == 1;
+	const int *chosen = lib.n && pick.axis == 2 ? &disc[game] : &game, was = *chosen;
+	const int moving = pick.far && fabsf(pick.at) > 20 && pick.axis;
 
 	/* swiping on before they stop builds up speed */
 	pick.push = moving ? pick.push * expf(-fmaxf(0, t - pick.t) / 400000.f) : 0;
 	pick_catch();
-	pick.goal = was - game;
+	pick.goal = was - *chosen;
 	pick.t_down = t;
 	pick.down = 1;
 	pick.caught = pick.at;
@@ -1029,7 +1205,7 @@ static void pick_let_go(int64_t t, int verbose)
 		if (moved * way > 0)	/* and not a drag thrown back */
 			steps = further(way, steps, on ? pick.goal + way :
 					way > 0 ? (int)floorf(c) + 1 : (int)ceilf(c) - 1);
-		if (pick.axis == 1)
+		if (pick.axis == 1 || takes[game].n)
 			steps = further(way, steps, lrintf(p + way * pick_reach(total, fabsf(speed))));
 		pick.push = way * total;
 	} else {
@@ -1066,13 +1242,13 @@ static void pick_letter(int way)
 		return;
 	pick_catch();
 	to = by_letter(way);
-	pick.axis = 1;
-	if (to == game) {
+	pick.axis = among_guests() ? 2 : 1;
+	if (to == (among_guests() ? disc[game] : game)) {
 		pick.at = way * -40;	/* nothing there: it gives a little */
 	} else {
 		pick.from = beside(0, 0);
 		pick.at = way * STEP;
-		game = to;
+		*(pick.axis == 2 ? &disc[game] : &game) = to;
 	}
 	look_ahead();
 }
@@ -1279,7 +1455,7 @@ int main(int argc, char **argv)
 	if (!closed && is_music(game))
 		juke_put(WHEN_DOWN);
 	else if (!closed && lib.n)
-		core_want(&lib.game[game], disc[game]);
+		put_in_drive();
 	gyro = !no_gyro && !imu_start() && !pthread_create(&th, NULL, watch_imu, NULL);
 	if (verbose)
 		printf("ready after %.1f s, gyro %s\n", (now_us() - start) / 1e6, gyro ? "on" : "missing");
@@ -1358,7 +1534,7 @@ int main(int argc, char **argv)
 			if (!ev.value && is_music(game))
 				juke_put(WHEN_DOWN);
 			else if (!ev.value && lib.n)
-				core_want(&lib.game[game], disc[game]);
+				put_in_drive();
 		}
 		if (power_at && now_us() - power_at >= conf.off_ms * 1000) {
 			off = stop = 1;	/* the threads' end too */
@@ -1565,8 +1741,11 @@ int main(int argc, char **argv)
 		if (l.state == LID_CLOSED)
 			hard = 0;
 		if (menu_step(l.state == LID_OPEN && !missing && !is_music(game) && core_ready(),
-			      l.state == LID_CLOSED, mode != GAMES, audio_phones(), t))
+			      l.state == LID_CLOSED, mode != GAMES, audio_phones(), t)) {
 			core_restart();
+			if (among_guests())	/* from its own */
+				disc[game] = 0;
+		}
 		/* nothing is left to play in the dark: that will do as a reason too */
 		if (juke_held() != JUKE_DARK || tune.playing || due != NOT_DUE)
 			quiet = t;

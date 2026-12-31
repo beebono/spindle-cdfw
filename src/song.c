@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define DR_MP3_NO_STDIO
 #include <dr_mp3.h>
@@ -314,4 +318,67 @@ int song_read(int16_t *lr, int n)
 		}
 	}
 	return done;
+}
+
+static float wav_on_cd(int fd, const uint8_t *b, int got)
+{
+	int right = 0;
+
+	if (got < 12 || memcmp(b, "RIFF", 4) || memcmp(b + 8, "WAVE", 4))
+		return 0;
+	for (off_t p = 12;;) {
+		uint8_t h[24];
+		uint32_t n;
+
+		if (pread(fd, h, sizeof(h), p) < 8)
+			return 0;
+		n = le(h + 4, 4);
+		if (!memcmp(h, "fmt ", 4))
+			right = le(h + 8, 2) == 1 && le(h + 10, 2) == 2 && le(h + 12, 4) == RATE &&
+				le(h + 22, 2) == 16;
+		else if (!memcmp(h, "data", 4))
+			return right ? n / 4.f / RATE : 0;
+		p += 8 + (off_t)n + (n & 1);
+	}
+}
+
+static float mp3_on_cd(const uint8_t *b, int got, long bytes)
+{
+	for (int i = 0; i + 200 < got; i++) {
+		int hz, samples, ch, len = mp3_frame(b + i, &hz, &samples, &ch), side, hz2, s2, ch2;
+
+		/* two in a row, not to take noise for one */
+		if (!len || i + len + 4 > got || !mp3_frame(b + i + len, &hz2, &s2, &ch2) || hz2 != hz)
+			continue;
+		if (hz != RATE)
+			return 0;
+		side = i + 4 + (ch == 1 ? 17 : 32);
+		if ((!memcmp(b + side, "Xing", 4) || !memcmp(b + side, "Info", 4)) && b[side + 7] & 1)
+			return ((uint32_t)b[side + 8] << 24 | b[side + 9] << 16 | b[side + 10] << 8 |
+				b[side + 11]) * (float)samples / hz;
+		return (float)bytes / len * samples / hz;
+	}
+	return 0;
+}
+
+float song_on_cd(const char *path)
+{
+	const char *dot = strrchr(path, '.');
+	const int is_wav = dot && !strcasecmp(dot, ".wav");
+	uint8_t b[8192];
+	struct stat st;
+	struct tag t;
+	float r = 0;
+	int fd = open(path, O_RDONLY | O_CLOEXEC), got;
+
+	if (fd < 0)
+		return 0;
+	tag_read(path, &t);
+	got = pread(fd, b, sizeof(b), is_wav ? 0 : t.size);
+	if (is_wav)
+		r = wav_on_cd(fd, b, got);
+	else if (!fstat(fd, &st) && dot && (!strcmp(dot, ".mp3") || !strcmp(dot, ".MP3")))
+		r = mp3_on_cd(b, got, st.st_size - t.size);	/* the core knows it by these */
+	close(fd);
+	return r;
 }

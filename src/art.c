@@ -309,7 +309,7 @@ static void cover_made(const struct art *a)
 	const uint32_t text = p->paper.g > .5f ? rgb(ink.r, ink.g, ink.b) : rgb(.97f, .95f, .90f);
 	char line[6][32];
 	char title[160], *dash;
-	int size = 9, lines, bottom = SIZE - (a->of > 1 ? 74 : 50);	/* above the tag */
+	int size = 9, lines, bottom = SIZE - (a->of > 1 || a->as ? 74 : 50);	/* above the tag */
 
 	snprintf(title, sizeof(title), "%s", a->title);
 	while ((dash = strstr(title, " - "))) {	/* a line of its own */
@@ -341,18 +341,31 @@ static void cover_made(const struct art *a)
 
 /* --- making a slot --- */
 
-/* "DISC 2" at the bottom right of a set's cover, that being "side" a side and
- * turned already. It hides all of the one that was there: see same_cover. */
+/* What it says on a cover, as "DISC 2" on a set's; how long that is. */
+static int words(const struct art *a, char s[16])
+{
+	const int n = a->says % 100;
+
+	*s = 0;
+	if (a->of > 1)
+		return snprintf(s, 16, a->as == MULTI ? "MULTIDISC %d" : a->as == SWAP ? "SWAP DISC %d" :
+				"DISC %d", n);
+	return a->as ? snprintf(s, 16, "%s", a->as == MULTI ? "MULTIDISC" : "SWAP") : 0;
+}
+
+/* That at the bottom right of a cover "side" a side and turned already. It hides all of the
+ * one that was there: see same_cover. */
 static void tag(uint32_t *px, int side, const struct art *a, int q)
 {
 	const int k = side / SMALL, h = 29 * k, gap = 14 * k;
-	uint32_t plate[58 * 200];
+	uint32_t plate[58 * 320];
 	char text[16];
 	int w;
 
-	if (a->of < 2)
+	w = words(a, text);
+	if (!w)
 		return;
-	w = (snprintf(text, sizeof(text), "DISC %d", a->says % 100) * 12 + 13) * k;
+	w = (w * 12 + 13) * k;
 	for (int i = 0; i < w * h; i++)
 		plate[i] = rgb(ink.r, ink.g, ink.b);
 	draw_text(plate, w, 8 * k, 7 * k, 3 * k, rgb(.97f, .95f, .90f), text);
@@ -366,11 +379,12 @@ static void tag(uint32_t *px, int side, const struct art *a, int q)
 		}
 }
 
-/* They differ in the tag's number at most, if they have the picture at all. */
+/* A's can be made from B's: the same picture, with a tag that A's hides, if any. */
 static int same_cover(const struct art *a, const struct art *b)
 {
-	return *a->cover && !strcmp(a->cover, b->cover) && (a->of > 1) == (b->of > 1) &&
-	       (a->says > 9) == (b->says > 9);
+	char s[16];
+
+	return *a->cover && !strcmp(a->cover, b->cover) && words(b, s) <= words(a, s);
 }
 
 /* On the thread; only it changes the slots and the small ones while it is busy. */
@@ -618,7 +632,7 @@ static void *work(void *arg)
 
 void art_start(void)
 {
-	static const struct art nothing = { "", 2, 1, 0, 1, "", "" };
+	static const struct art nothing = { "", 2, 1, 0, 1, PLAIN, "", "" };
 	pthread_t th;
 
 	for (int i = 0; i < TURN; i++) {
