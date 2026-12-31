@@ -36,6 +36,11 @@ console's stock `.pac`, which the download loaders are taken from. Run
 and, with the console off and its lid open, hold the Home/Back button (one button, in the
 middle of the joypad) and plug in USB.
 
+The way back to stock, in download mode again (it erases the internal storage too, and
+the stock package alone would leave slot A active, which has no valid image):
+
+    spd_dump pac /path/to/stock.pac erase_part userdata set_active b poweroff
+
 Only a console whose secure boot fuses are not blown accepts the unsigned SPL.
 
 ## How it starts
