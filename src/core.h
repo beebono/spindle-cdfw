@@ -26,6 +26,7 @@ void core_want(const struct game *g, int disc);
 int core_ready(void);			/* it is */
 int core_failed(void);			/* it cannot be */
 void core_run(int on);			/* off saves */
+int core_idle(void);			/* it has stopped, and saved */
 void core_restart(void);		/* from the disc in the drive */
 void core_tick(int n);			/* the screen refreshed, N times */
 void core_pad(unsigned int buttons);	/* RETRO_DEVICE_ID_JOYPAD bits */

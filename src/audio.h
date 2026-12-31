@@ -8,6 +8,7 @@
 void audio_open(void);				/* ahead of time: it takes a while */
 void audio_rate(double in_hz);			/* what audio_write() is given */
 void audio_write(const int16_t *lr, int frames);
+void audio_rest(int on);			/* gives the sound card up, for the system's sleep */
 int audio_hungry(void);				/* under its level: more is due */
 void audio_pause(void);				/* ends softly, after what is queued */
 /* Headphones, a USB sound card, take the speaker's place while they are plugged in.

@@ -256,8 +256,10 @@ static struct lid lid;
 static pthread_mutex_t lid_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* Locked, with the music playing on: nobody looks and little is to be done. The sensor's
- * readings alone take 40 mA. Both threads below follow this in their own time. */
-static int asleep;
+ * readings alone take 40 mA. Both threads below follow this in their own time.
+ * SUSPENDING is for the whole system: it sees to the cores itself. */
+static enum { AWAKE, DOZING, SUSPENDING } asleep;
+static int imu_off;
 static int64_t woke;
 static pthread_mutex_t night = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t dawn = PTHREAD_COND_INITIALIZER;
@@ -265,14 +267,14 @@ static pthread_cond_t dawn = PTHREAD_COND_INITIALIZER;
 static void sleep_deeper(int on)
 {
 	pthread_mutex_lock(&night);
-	if (on != asleep) {
+	if (on != (int)asleep) {
 		asleep = on;
 		if (!on)
 			woke = now_us();
 		pthread_cond_broadcast(&dawn);
 	}
 	pthread_mutex_unlock(&night);
-	audio_drowsy(on);
+	audio_drowsy(on == DOZING);
 }
 
 static void cores(int on)
@@ -290,6 +292,33 @@ static void cores(int on)
 	}
 }
 
+/* The system's deep sleep, until the power key, or the lid as it opens. The game is to have
+ * stopped by now. */
+static void suspend(int gyro, int verbose)
+{
+	int64_t t = now_us();
+	int failed = 1;
+	FILE *f;
+
+	sleep_deeper(SUSPENDING);
+	audio_rest(1);
+	while (gyro && !imu_off && now_us() - t < 1500000)
+		usleep(5000);
+	if (verbose)
+		printf("suspending, %.0f ms after the key\n", (now_us() - t) / 1e3);
+	f = fopen("/sys/power/state", "w");
+	if (f) {
+		failed = fputs("mem", f) < 0;
+		failed |= fclose(f) != 0;
+	}
+	if (failed)
+		perror("suspending");
+	if (verbose)
+		printf("awake again\n");
+	audio_rest(0);
+	sleep_deeper(AWAKE);
+}
+
 /* All but two of the cores go. It takes too long for the main thread. */
 static void *watch_cores(void *arg)
 {
@@ -298,11 +327,11 @@ static void *watch_cores(void *arg)
 	(void)arg;
 	pthread_mutex_lock(&night);
 	for (;;) {
-		if (off == asleep) {
+		if (off == (asleep == DOZING)) {
 			pthread_cond_wait(&dawn, &night);
 			continue;
 		}
-		off = asleep;
+		off = asleep == DOZING;
 		pthread_mutex_unlock(&night);
 		cores(!off);
 		pthread_mutex_lock(&night);
@@ -319,8 +348,10 @@ static int slept(void)
 	was = asleep;
 	if (was)
 		imu_stop();
+	imu_off = was;
 	while (asleep && !stop)
 		pthread_cond_wait(&dawn, &night);
+	imu_off = 0;
 	pthread_mutex_unlock(&night);
 	if (was && !stop)
 		imu_start();
@@ -1146,6 +1177,8 @@ int main(int argc, char **argv)
 	struct pollfd in[INPUTS];
 	int hard = 0;			/* no crossfade into this game */
 	int overs = 0;
+	int tired = 0;			/* to be suspended once the game has stopped */
+	int64_t slept_till = 0, quiet = 0;
 	int64_t weighed = 0;		/* when the battery's current was last logged */
 	int closed, back = 1, gyro, redraw = 1, frames = 0, late = 0;
 	int64_t flipped = 0, checked = 0, cost = 0, worst = 0, began = 0, start = now_us();
@@ -1235,11 +1268,15 @@ int main(int argc, char **argv)
 
 		while (read(in[HALL].fd, &ev, sizeof(ev)) == sizeof(ev)) {
 			if (ev.type == EV_KEY && ev.value == 1 && ev.code == KEY_POWER) {
-				/* Hold, for a disc that is playing or was just now */
-				if (juke_held() != JUKE_FREE) {
+				/* Hold while music plays, else sleep. The press that ended
+				 * that is seen here too. */
+				if (now_us() - slept_till < 1000000) {
+					;
+				} else if (juke_held() != JUKE_FREE) {
 					juke_ask(now_us());
-				} else if (mode != GAMES && lid.state == LID_CLOSED && scene.settled &&
-					   (tune.playing || player_up(now_us()))) {
+				} else if (!tune.playing && due == NOT_DUE) {
+					tired = 1;
+				} else if (lid.state == LID_CLOSED && scene.settled) {
 					menu_shut();
 					pick_catch();
 					pick.down = pick.axis = 0;
@@ -1468,7 +1505,7 @@ int main(int argc, char **argv)
 		hurry(l.state == LID_OPENING ||
 		      (l.state == LID_OPEN && frame.game < 1 && frame.player < 1) || pick.down ||
 		      pick.at);
-		core_run(l.state != LID_CLOSED && scene.t_game && !missing && !is_music(game));
+		core_run(!tired && l.state != LID_CLOSED && scene.t_game && !missing && !is_music(game));
 		if (l.state == LID_OPEN && scene.t_game && !is_music(game) && tune.playing) {
 			hard = conf.crossfade < .5f;
 			music_play(0, fade_ms());
@@ -1478,6 +1515,33 @@ int main(int argc, char **argv)
 		if (menu_step(l.state == LID_OPEN && !missing && !is_music(game) && core_ready(),
 			      l.state == LID_CLOSED, mode != GAMES, audio_phones(), t))
 			core_restart();
+		/* nothing is left to play in the dark: that will do as a reason too */
+		if (juke_held() != JUKE_DARK || tune.playing || due != NOT_DUE)
+			quiet = t;
+		if (t - quiet > 30000000)
+			tired = 1;
+		if (tired) {
+			backlight(0);
+			rumble_set(0);
+			if (!core_idle()) {	/* it is saving */
+				usleep(5000);
+				continue;
+			}
+			menu_shut();
+			pick_catch();
+			pick.down = pick.axis = 0;
+			pick.at = 0;
+			conf_keep(1);
+			hurry(0);
+			suspend(gyro, verbose);
+			slept_till = quiet = now_us();
+			if (juke_held() == JUKE_DARK)
+				juke_ask(slept_till);
+			tired = 0;
+			flipped = 0;
+			redraw = 1;
+			continue;
+		}
 		if (juke_held() != JUKE_DARK) {
 			display_power(1);
 			sleep_deeper(0);

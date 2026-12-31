@@ -19,7 +19,7 @@ static int phones;			/* what is open is a USB card */
 static int unplugged;
 static int channels, playing, gaps, music_gaps;
 static int in_game;			/* it does the writing */
-static int drowsy;
+static int drowsy, resting;
 static snd_pcm_uframes_t size = 8192;	/* of the buffer; as asked, then as given */
 static snd_pcm_t *old;			/* to be closed */
 static double step = 44100. / RATE;	/* input frames an output frame */
@@ -119,6 +119,11 @@ static void open_pcm(int card)
 		if (!i)
 			open_up(card);
 		pthread_mutex_lock(&lock);
+		if (resting) {
+			pthread_mutex_unlock(&lock);
+			snd_pcm_close(p);
+			return;
+		}
 		pcm = p;
 		size = room;
 		channels = dev[i].ch;
@@ -165,7 +170,7 @@ static void *watch(void *arg)
 		}
 		done = old;
 		old = NULL;
-		missing = !pcm;
+		missing = !pcm && !resting;
 		pthread_mutex_unlock(&lock);
 		if (done) {
 			snd_pcm_drop(done);
@@ -375,6 +380,24 @@ static void finish(void)
 	if (pcm)
 		snd_pcm_drain(pcm);	/* does not wait, as it was opened */
 	playing = 0;
+}
+
+void audio_rest(int on)
+{
+	snd_pcm_t *was = NULL;
+
+	pthread_mutex_lock(&lock);
+	resting = on;
+	if (on) {
+		was = pcm;
+		pcm = NULL;
+		playing = in_game = phones = 0;
+	}
+	pthread_mutex_unlock(&lock);
+	if (was) {
+		snd_pcm_drop(was);
+		snd_pcm_close(was);
+	}
 }
 
 void audio_drowsy(int on)

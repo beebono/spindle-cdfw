@@ -623,6 +623,16 @@ void core_run(int on)
 	pthread_mutex_unlock(&lock);
 }
 
+int core_idle(void)
+{
+	int r;
+
+	pthread_mutex_lock(&lock);
+	r = !running;
+	pthread_mutex_unlock(&lock);
+	return r;
+}
+
 void core_restart(void)
 {
 	pthread_mutex_lock(&lock);
