@@ -116,7 +116,33 @@ static void box(uint32_t *p, int x, int y, int w, int h, uint32_t c)
 			p[j * SIZE + i] = c;
 }
 
-void juke_draw(uint32_t *px, int stride, int quarter, const struct music_now *now)
+#define ICON 11
+static const char *const icons[4][ICON] = {
+	{	/* a CD: shuffle the album */
+		"...#####...", ".#########.", ".#######o#.", "#######o###", "####...####", "####...####",
+		"####...####", "###o#######", ".#o#######.", ".#########.", "...#####...",
+	}, {	/* an A in place of its hole: everything */
+		"...#####...", ".#########.", ".#########.", "#####.#####", "####.#.####", "####...####",
+		"####.#.####", "####.#.####", ".#########.", ".#########.", "...#####...",
+	}, {	/* a loop: the song */
+		".......#...", ".########..", "#......#..#", "#.........#", "#.........#", "#.........#",
+		"#.........#", "#.........#", "#.........#", "#.........#", ".#########.",
+	}, {	/* with an A in it: everything */
+		".......#...", ".########..", "#......#..#", "#....#....#", "#...#.#...#", "#...###...#",
+		"#...#.#...#", "#...#.#...#", "#.........#", "#.........#", ".#########.",
+	},
+};
+
+static void icon(uint32_t *p, int x, int y, int size, const char *const *rows, uint32_t c, uint32_t shine)
+{
+	for (int j = 0; j < ICON; j++)
+		for (int i = 0; i < ICON; i++)
+			if (rows[j][i] != '.')
+				box(p, x + i * size, y + j * size, size, size, rows[j][i] == 'o' ? shine : c);
+}
+
+void juke_draw(uint32_t *px, int stride, int quarter, const struct music_now *now, int shuffle,
+	       int repeat)
 {
 	static uint32_t strip[SIZE * TALL];
 	const uint32_t paper = rgb(.93f, .89f, .80f), dull = rgb(.50f, .49f, .47f);
@@ -143,6 +169,15 @@ void juke_draw(uint32_t *px, int stride, int quarter, const struct music_now *no
 		snprintf(s, sizeof(s), "%d:%02d/%d:%02d", pos / 60, pos % 60, len / 60, len % 60);
 		draw_text(strip, SIZE, SIZE - EDGE_X - (int)strlen(s) * 16 + 4, 6, 4,
 			  dragging ? bright : dull, s);
+	}
+	if (now->loaded && !asks) {
+		const int each = ICON * 3 + 18, n = !!shuffle + !!repeat;
+		int x = (SIZE - n * each + 18) / 2;
+
+		if (shuffle)
+			icon(strip, x, 2, 3, icons[shuffle - 1], bright, paper);
+		if (repeat)
+			icon(strip, x + !!shuffle * each, 2, 3, icons[1 + repeat], bright, paper);
 	}
 	box(strip, EDGE_X, 44, LEN, 12, off);
 	box(strip, EDGE_X, 44, at, 12, now->playing || dragging ? bright : dull);

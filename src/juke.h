@@ -25,5 +25,7 @@ void juke_ask(int64_t t);	/* or no longer */
 int juke_slide(float u, float v, int began, int down);	/* a finger while it asks; 1: let go of Hold */
 void juke_hold_step(int64_t t);
 
-void juke_draw(uint32_t *px, int stride, int quarter, const struct music_now *now);
+/* SHUFFLE: 1 album, 2 all; REPEAT: 1 song, 2 all */
+void juke_draw(uint32_t *px, int stride, int quarter, const struct music_now *now, int shuffle,
+	       int repeat);
 #endif

@@ -87,10 +87,16 @@ developer credentials of their own. None come with it; keep yours out of forks.
 
 ### Music
 
-MODE in the menu, with the lid closed, turns GAME to JUKE: only the discs with two or
-more audio tracks are listed, and opening the lid plays one. It goes on with the lid
-closed. Tracks under 20 s and silent ones are left out. Most games keep their music in
-their own data instead, which this does not play.
+Albums go in a `music` folder beside the games, a folder each, as `.mp3` or `.wav`. They
+are played by the track numbers in their tags. The picture is a `cover.jpg` or `.png` in
+the folder, or else the one in the songs. Songs in `music` itself make the album "Unsorted".
+
+MODE in the menu, with the lid closed, chooses what is listed: GAME, the games; JUKE, all
+that has music; BOTH, the games and the albums. In JUKE a game's disc is there for its
+audio tracks, if it has two or more. Those under 20 s and silent ones are left out. Most
+games keep their music in their own data instead, which this does not play.
+
+Opening the lid plays an album or a disc, and it goes on with the lid closed.
 
 | | Lid open | Lid closed |
 |---|---|---|
@@ -98,6 +104,8 @@ their own data instead, which this does not play.
 | 10 s back, on | L2, R2 | L2, R2 |
 | Play, pause | Cross, Start, L1+R1 | L1+R1 |
 | Go to a place | drag the bar | drag the bar |
+| Shuffle: off, the album (a CD), everything (an A) | Square | |
+| Repeat: off, the song (a loop), everything played (an A in it) | Triangle | |
 | Look for another disc | | swipe the disc away |
 
 For the pocket, press the power button with the lid closed: the screen goes dark, the

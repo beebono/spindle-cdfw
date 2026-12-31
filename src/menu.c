@@ -16,13 +16,13 @@
 #define HOLD_US	1000000		/* to restart: it loses the place in the game */
 
 enum { ALWAYS, CLOSED, JUKE, SPEAKER, PHONES };
-static const struct { const char *label; float *v; int when; const char *choice[2]; } rows[] = {
+static const struct { const char *label; float *v; int when; const char *choice[3]; } rows[] = {
 	{ "VOLUME", &conf.volume, SPEAKER, { 0 } },
 	{ "HEADPHONES", &conf.phones, PHONES, { 0 } },
 	{ "BRIGHTNESS", &conf.brightness, ALWAYS, { 0 } },
 	{ "GAME RUMBLE", &conf.game_rumble, ALWAYS, { 0 } },
 	{ "DISC RUMBLE", &conf.rumble, ALWAYS, { 0 } },
-	{ "MODE", &conf.mode, CLOSED, { "GAME", "JUKE" } },
+	{ "MODE", &conf.mode, CLOSED, { "GAME", "JUKE", "BOTH" } },
 	{ "CROSSFADE", &conf.crossfade, JUKE, { "OFF", "ON" } },
 };
 #define ROWS	(int)(sizeof(rows) / sizeof(rows[0]))
@@ -39,6 +39,15 @@ static float buzz;
 static int all(void) { return conf.developer >= .5f; }
 static int settings(void) { return all() ? n_params : n_seen; }
 static int count(void) { return settings() + can_restart; }
+
+static int choices(int row)
+{
+	int n = 0;
+
+	while (n < 3 && rows[seen[row]].choice[n])
+		n++;
+	return n;
+}
 
 static const struct param *setting(int row)
 {
@@ -125,9 +134,9 @@ void menu_touch(float u, float v, int down, int64_t t)
 	if (!shown || all())
 		return;
 	if (!down) {
-		/* a tap is enough where there are two to choose from */
-		if (touching && chosen < n_seen && *rows[seen[chosen]].choice && touch_far < 30)
-			set(setting(chosen), *setting(chosen)->v < .5f, t);
+		/* a tap goes to the next where there are some to choose from */
+		if (touching && chosen < n_seen && choices(chosen) && touch_far < 30)
+			set(setting(chosen), (lrintf(*setting(chosen)->v) + 1) % choices(chosen), t);
 		touching = held = 0;
 		return;
 	}
@@ -144,7 +153,7 @@ void menu_touch(float u, float v, int down, int64_t t)
 		since = t;
 		if (row < n_seen)
 			touch_from = *setting(row)->v;
-	} else if (chosen < n_seen && !*rows[seen[chosen]].choice) {
+	} else if (chosen < n_seen && !choices(chosen)) {
 		/* by how far, not to where: a touch alone must not make it loud */
 		const struct param *p = setting(chosen);
 		float to = touch_from + (u - touch_u) / (WIDE - 2 * PAD) * p->max;
@@ -247,14 +256,14 @@ static void draw_menu(void)
 			box(PAD, y + 60, len * restart / 1000, 14, red);
 			if (on)
 				draw_text(card, wide, WIDE - PAD - 4 * 4 * 5 + 5, y + 21, 5, dull, "HOLD");
-		} else if (*rows[seen[i]].choice) {
-			const int which = *rows[seen[i]].v >= .5f, half = (len - 4) / 2;
+		} else if (choices(i)) {
+			const int which = lrintf(*rows[seen[i]].v), of = choices(i), part = (len + 4) / of - 4;
 
-			for (int k = 0, x = WIDE - PAD - 10 * 4 * 5; k < 2; k++, x += 5 * 4 * 5 + 4)
+			for (int k = 0, x = WIDE - PAD - of * 100 + 20; k < of; k++, x += 100)
 				draw_text(card, wide, x, y + 21, 5, k != which ? rgb(.34f, .35f, .39f) : on ? bright : dull,
 					  rows[seen[i]].choice[k]);
-			for (int k = 0; k < 2; k++)
-				box(PAD + k * (half + 4), y + 60, half, 14, k != which ? off : on ? bright : dull);
+			for (int k = 0; k < of; k++)
+				box(PAD + k * (part + 4), y + 60, part, 14, k != which ? off : on ? bright : dull);
 		} else {
 			const struct param *p = setting(i);
 			const int n = lrintf(p->max / p->step), full = lrintf(*p->v / p->step);

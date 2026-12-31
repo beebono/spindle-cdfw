@@ -56,4 +56,10 @@ Wip3out (Europe)
 W
 "$t/run" "$g" >"$t/got" 2>"$t/said"
 diff -u "$t/want" "$t/got" && echo "library: as it should be"
+# albums, one with a folder of its own in it, loose songs, and one of nothing
+m="$t/more"; mkdir -p "$m/music/Zed" "$m/music/Artist/First" "$m/music/None"; cd "$m"
+touch B.chd music/Zed/2.mp3 music/Zed/1.WAV music/Zed/Cover.PNG music/Zed/folder.jpg music/Artist/First/a.mp3 music/None/notes.txt music/loose.mp3
+"$t/run" "$m" albums >"$t/got"; "$t/run" "$m" | grep -q music && echo "albums among the games"
+printf 'B\n  1 B.chd [B] - -\nFirst\n  1 music/Artist/First [First] - -\nUnsorted\n  1 music [Unsorted] - -\nZed\n  1 music/Zed [Zed] music/Zed/Cover.PNG music/Zed/Cover.PNG\n' >"$t/want"
+diff -u "$t/want" "$t/got" && echo "albums: as they should be"
 mkdir "$t/empty"; test -z "$("$t/run" "$t/empty")"

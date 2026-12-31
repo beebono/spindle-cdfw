@@ -22,6 +22,7 @@
 
 #include "art.h"
 #include "scene.h"
+#include "tag.h"
 
 #define SLOTS 10	/* about 9 MB each */
 #define SMALLS 250	/* half a MB each */
@@ -133,7 +134,18 @@ static struct image scaled(const uint8_t *px, int pw, int ph, float x, float y, 
 
 static uint8_t *load(const char *path, int *w, int *h)
 {
-	uint8_t *p = *path ? stbi_load(path, w, h, NULL, 4) : NULL;
+	uint8_t *p = NULL;
+
+	if (is_song(path)) {		/* the one in its tag */
+		size_t n;
+		uint8_t *in = tag_picture(path, &n);
+
+		if (in)
+			p = stbi_load_from_memory(in, n, w, h, NULL, 4);
+		free(in);
+	} else if (*path) {
+		p = stbi_load(path, w, h, NULL, 4);
+	}
 
 	if (*path && !p)
 		fprintf(stderr, "art: %s: %s\n", path, stbi_failure_reason());
@@ -395,7 +407,13 @@ static void make_disc(struct slot *s, const struct art *a)
 	if (p) {
 		float x, y, side;
 
-		find_disc(p, w, h, &x, &y, &side);
+		if (strcmp(a->label, a->cover)) {
+			find_disc(p, w, h, &x, &y, &side);
+		} else {		/* an album's, cut round */
+			side = w < h ? w : h;
+			x = (w - side) / 2;
+			y = (h - side) / 2;
+		}
 		m = scaled(p, w, h, x, y, side, side, 2 * EDGE, 2 * EDGE);
 		stbi_image_free(p);
 	}

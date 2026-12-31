@@ -17,6 +17,8 @@ int main(int argc, char **argv)
 	struct library l;
 
 	library_scan(&l, roots, 1);
+	if (argc > 2)
+		library_albums(&l, roots, 1);
 	for (int i = 0; i < l.n; i++) {
 		printf("%s\n", l.game[i].name);
 		for (int d = 0; d < l.game[i].discs; d++) {

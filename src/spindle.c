@@ -412,6 +412,7 @@ static int in_view(void)
 }
 
 /* Has the pictures ready that come into view next, and keeps those that are. */
+static int mix_next(void);
 static void look_ahead(void)
 {
 	int ids[9], n = 0, view = in_view();
@@ -421,6 +422,7 @@ static void look_ahead(void)
 		ids[n++] = 0;
 	} else {
 		WANT(beside(0, 0));
+		WANT(mix_next());
 		if (view < -1 || view > 0) {	/* a long glide */
 			int way = view < 0 ? 1 : -1;
 
@@ -449,7 +451,7 @@ static void look_ahead(void)
 
 /* --- music --- */
 
-static int juke;		/* the library is of discs with music */
+static enum { GAMES, JUKE, BOTH } mode;	/* what the library is of */
 static struct music_now tune;	/* as of this frame */
 static enum { NOT_DUE, WHEN_DOWN, WHEN_READ } due;	/* when it is to start */
 static int64_t browse_to;	/* the covers are looked through until then */
@@ -465,7 +467,7 @@ static void only_music(struct library *l)
 		int n = 0;
 
 		for (int k = 0; k < g->discs; k++)
-			if (music_tunes(g->disc[k].path) > 1)
+			if ((g->disc[k].tunes = music_tunes(g->disc[k].path)) > 1)
 				g->disc[n++] = g->disc[k];
 		memset(&g->disc[n], 0, (g->discs - n) * sizeof(g->disc[0]));
 		g->discs = n;
@@ -490,13 +492,119 @@ static int fade_ms(void)
 	return conf.crossfade >= .5f ? conf.cross_ms : 20;
 }
 
+/* Whether a game is there for its music: in the juke all are, else the albums. */
+static int is_music(int g)
+{
+	return g >= 0 && g < lib.n && (mode == JUKE || lib.game[g].album);
+}
+
+/* --- everything in a random order --- */
+
+static struct { short g, d, track; } *mix;	/* of all music listed */
+static int mix_n, mix_at;
+
+static int mix_is(int i)
+{
+	return i >= 0 && i < mix_n && mix[i].g < lib.n && mix[i].d < lib.game[mix[i].g].discs &&
+	       !strcmp(lib.game[mix[i].g].disc[mix[i].d].path, tune.path);
+}
+
+/* What plays now comes first. */
+static void mix_make(void)
+{
+	int g0, d0 = 0, room = 0;
+
+	free(mix);
+	mix = NULL;
+	mix_n = mix_at = 0;
+	if (!tune_at(&g0, &d0))
+		g0 = -1;
+	for (int g = 0; g < lib.n; g++)
+		for (int d = 0; is_music(g) && d < lib.game[g].discs; d++)
+			for (int k = 0; k < lib.game[g].disc[d].tunes; k++) {
+				int to;
+
+				if (mix_n == room) {
+					void *more = realloc(mix, (room = room * 2 + 512) * sizeof(*mix));
+
+					if (!more)
+						return;
+					mix = more;
+				}
+				/* each into a random place of those so far */
+				to = rand() % (mix_n + 1);
+				mix[mix_n] = mix[to];
+				mix[to].g = g;
+				mix[to].d = d;
+				mix[to].track = k;
+				mix_n++;
+			}
+	for (int i = 0; i < mix_n; i++)
+		if (mix[i].g == g0 && mix[i].d == d0 && mix[i].track == tune.listed) {
+			__typeof__(*mix) first = mix[i];
+
+			mix[i] = mix[0];
+			mix[0] = first;
+			break;
+		}
+}
+
+/* The next or the previous one; 0 if that was all. */
+static int mix_step(int way, int by_hand)
+{
+	if (!mix_is(mix_at))
+		mix_make();
+	if (!mix_n || (way < 0 && !mix_at))
+		return 0;
+	mix_at += way;
+	if (mix_at >= mix_n) {
+		mix_at--;
+		if (!by_hand && lrintf(conf.repeat) != 2)
+			return 0;
+		mix_make();
+		mix_at = mix_n > 1;
+	}
+	music_load(lib.game[mix[mix_at].g].disc[mix[mix_at].d].path, 20, mix[mix_at].track);
+	music_now(&tune);
+	due = WHEN_READ;
+	return 1;
+}
+
+/* The disc that comes next, for its picture; or -1. */
+static int mix_next(void)
+{
+	return conf.shuffle > 1.5f && mix_is(mix_at) && mix_at + 1 < mix_n ?
+	       art_of(mix[mix_at + 1].g, mix[mix_at + 1].d) : -1;
+}
+
+static void skip(int way)
+{
+	if (!tune.loaded)
+		return;
+	if (conf.shuffle < 1.5f)
+		music_skip(way);
+	else if ((way < 0 && tune.pos >= 3) || !mix_step(way, 1))
+		music_seek(0);
+}
+
+/* The next of the three, for a button. */
+static void cycle(float *v)
+{
+	for (int i = 0; i < n_params; i++)
+		if (params[i].v == v)
+			conf_change(&params[i], *v >= 2 ? 0 : *v + 1);
+}
+
 /* The chosen disc into the player, unless it is there. */
 static void juke_put(int start)
 {
 	const char *path = lib.game[game].disc[disc[game]].path;
 
 	if (strcmp(path, tune.path) || tune.failed) {
-		music_load(path, fade_ms());
+		const int n = conf.shuffle > 1.5f ? lib.game[game].disc[disc[game]].tunes : 0;
+
+		mix_n = 0;
+		music_load(path, fade_ms(), n ? rand() % n : -1);
 		music_now(&tune);
 		played = 0;
 	}
@@ -505,11 +613,9 @@ static void juke_put(int start)
 
 static void juke_toggle(void)
 {
-	if (!lib.n)
-		return;
 	if (tune.playing) {
 		music_play(0, 20);
-	} else if (due != WHEN_READ) {
+	} else if (due != WHEN_READ && is_music(game)) {
 		juke_put(WHEN_READ);
 		browse_to = 0;
 	}
@@ -520,11 +626,12 @@ static int player_up(int64_t t)
 {
 	int g, d;
 
+	if (mode == GAMES || !tune_at(&g, &d) || !is_music(g))
+		return 0;
 	if (juke_held() != JUKE_FREE)
-		return juke && tune_at(&g, &d);
-	return juke && t >= browse_to && !(pick.down && pick.axis) && !pick.at &&
-	       (tune.playing || due == WHEN_READ || (tune.loaded && t - played < 10000000)) &&
-	       tune_at(&g, &d);
+		return 1;
+	return t >= browse_to && !(pick.down && pick.axis) && !pick.at &&
+	       (tune.playing || due == WHEN_READ || (tune.loaded && t - played < 10000000));
 }
 
 static void juke_seek(float by)
@@ -552,7 +659,7 @@ static void juke_key(int code, int down, int closed)
 		if (!both && closed && !tune.playing && !player_up(now_us()))
 			pick_letter(bit == 2 ? 1 : -1);
 		else if (!both)
-			music_skip(bit == 2 ? 1 : -1);
+			skip(bit == 2 ? 1 : -1);
 		if (!held)
 			both = 0;
 	} else if (!down) {
@@ -560,17 +667,22 @@ static void juke_key(int code, int down, int closed)
 	} else if (code == BTN_TL2 || code == BTN_TR2) {
 		juke_seek(code == BTN_TR2 ? 10 : -10);
 	} else if (!closed && (code == BTN_DPAD_LEFT || code == BTN_DPAD_RIGHT)) {
-		music_skip(code == BTN_DPAD_RIGHT ? 1 : -1);
+		skip(code == BTN_DPAD_RIGHT ? 1 : -1);
 	} else if (!closed && (code == BTN_B || code == BTN_START)) {	/* Cross */
 		juke_toggle();
+	} else if (!closed && code == BTN_WEST) {	/* Square, on the left */
+		cycle(&conf.shuffle);
+		mix_n = 0;
+	} else if (!closed && code == BTN_NORTH) {	/* Triangle, at the top */
+		cycle(&conf.repeat);
 	}
 }
 
 /* Look what is there. At the start, "first", goes to where it was left. */
 static void take_library(int first)
 {
-	const int mode = conf.mode >= .5f, other = mode != juke;
-	const char *const empty = mode ? "NO MUSIC HERE|DISCS WITH CD TRACKS|ARE LISTED" :
+	const int wanted = lrintf(conf.mode), other = wanted != (int)mode;
+	const char *const empty = wanted == JUKE ? "NO MUSIC YET|COPY SOME INTO|THE MUSIC FOLDER" :
 					 "NO GAMES YET|COPY THEM OVER|BY USB";
 	struct library old = lib, found;
 	struct art *old_arts = arts;
@@ -578,9 +690,11 @@ static void take_library(int first)
 	int64_t newest = 0;
 
 	library_scan(&found, roots, ROOTS);
-	juke = mode;
-	if (juke)
+	mode = wanted;
+	if (mode == JUKE)
 		only_music(&found);
+	if (mode != GAMES)
+		library_albums(&found, roots, ROOTS);
 	if (!first && !other && found.n == old.n &&
 	    (!found.n || !memcmp(found.game, old.game, found.n * sizeof(*found.game)))) {
 		lib.stamp = found.stamp;
@@ -600,7 +714,7 @@ static void take_library(int first)
 		const struct game *g = &lib.game[i];
 		unsigned int hash = 5381;
 		int64_t when = 0;
-		int d = juke ? -1 : core_last_disc(g, &when);
+		int d = mode == JUKE || g->album ? -1 : core_last_disc(g, &when);
 
 		for (const char *p = g->name; *p; p++)
 			hash = hash * 33 ^ (unsigned char)*p;
@@ -933,6 +1047,7 @@ int main(int argc, char **argv)
 	enum { HALL, PAD, TOUCH, INPUTS };
 	struct pollfd in[INPUTS];
 	int hard = 0;			/* no crossfade into this game */
+	int overs = 0;
 	int64_t weighed = 0;		/* when the battery's current was last logged */
 	int closed, back = 1, gyro, redraw = 1, frames = 0, late = 0;
 	int64_t flipped = 0, checked = 0, cost = 0, worst = 0, began = 0, start = now_us();
@@ -956,6 +1071,7 @@ int main(int argc, char **argv)
 		}
 	}
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	srand(now_us());
 	sigaction(SIGINT, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
 
@@ -995,7 +1111,7 @@ int main(int argc, char **argv)
 	scene.ready = 0;
 	scene.t_game = 0;
 	was = lid.state;
-	if (!closed && lib.n && juke)
+	if (!closed && is_music(game))
 		juke_put(WHEN_DOWN);
 	else if (!closed && lib.n)
 		core_want(&lib.game[game], disc[game]);
@@ -1007,7 +1123,7 @@ int main(int argc, char **argv)
 		struct input_event ev;
 		struct lid l;
 		int64_t t, seen, wait;
-		int sliding = 0, missing, d = 0, phones;
+		int sliding = 0, missing, g, d = 0, phones;
 		float buzz, loud;
 
 		/* a touch into the frame, so the lid is read as late as may be;
@@ -1022,7 +1138,7 @@ int main(int argc, char **argv)
 				/* Hold, for a disc that is playing or was just now */
 				if (juke_held() != JUKE_FREE) {
 					juke_ask(now_us());
-				} else if (juke && lid.state == LID_CLOSED && scene.settled &&
+				} else if (mode != GAMES && lid.state == LID_CLOSED && scene.settled &&
 					   (tune.playing || player_up(now_us()))) {
 					menu_shut();
 					pick_catch();
@@ -1054,7 +1170,7 @@ int main(int argc, char **argv)
 			juke_let_go();
 			if (juke_held() != JUKE_FREE)
 				juke_hold(0);
-			if (!ev.value && lib.n && juke)
+			if (!ev.value && is_music(game))
 				juke_put(WHEN_DOWN);
 			else if (!ev.value && lib.n)
 				core_want(&lib.game[game], disc[game]);
@@ -1072,7 +1188,8 @@ int main(int argc, char **argv)
 				spent |= pad;	/* it may close it */
 			menu_key(ev.code, ev.value, now_us());
 			redraw |= menu_shown();
-			if (juke && !menu_shown() && (lid.state == LID_OPEN || scene.settled)) {
+			if (!menu_shown() && (lid.state == LID_CLOSED ? mode != GAMES && scene.settled :
+					      lid.state == LID_OPEN && is_music(game))) {
 				juke_key(ev.code, ev.value, lid.state == LID_CLOSED);
 				redraw = 1;
 			}
@@ -1092,7 +1209,7 @@ int main(int argc, char **argv)
 					pick_let_go(now_us(), verbose);
 				menu_toggle();
 				redraw = 1;
-			} else if (lid.state == LID_CLOSED && !menu_shown() && !juke && (ev.code == BTN_TL || ev.code == BTN_TR))
+			} else if (lid.state == LID_CLOSED && !menu_shown() && mode == GAMES && (ev.code == BTN_TL || ev.code == BTN_TR))
 				pick_letter(ev.code == BTN_TR ? 1 : -1);
 		}
 		while (in[TOUCH].fd >= 0 && read(in[TOUCH].fd, &ev, sizeof(ev)) == sizeof(ev)) {
@@ -1129,7 +1246,7 @@ int main(int argc, char **argv)
 				redraw = 1;
 				continue;
 			}
-			if (ev.type == EV_SYN && juke && frame.player > .9f && lid.state != LID_OPENING) {
+			if (ev.type == EV_SYN && frame.player > .9f && lid.state != LID_OPENING) {
 				float x = pick.x - SIZE / 2, y = pick.y - SIZE / 2, u = x, v = y;
 
 				if (lid.state == LID_CLOSED)
@@ -1196,6 +1313,15 @@ int main(int argc, char **argv)
 			due = WHEN_READ;
 		if (tune.failed)
 			due = NOT_DUE;
+		music_order(lrintf(conf.shuffle) == 1, lrintf(conf.repeat) == 1,
+			    lrintf(conf.repeat) == 2, lrintf(conf.shuffle) == 2);
+		if (lrintf(conf.shuffle) == 2 && tune.loaded && mode != GAMES && !mix_is(mix_at)) {
+			mix_make();
+			look_ahead();
+		}
+		if (tune.over != overs && lrintf(conf.shuffle) == 2)
+			mix_step(1, 0);
+		overs = tune.over;
 		if (due == WHEN_READ && tune.loaded) {
 			music_play(1, 20);
 			music_now(&tune);
@@ -1204,8 +1330,16 @@ int main(int argc, char **argv)
 		}
 		if ((pick.down && pick.axis) || pick.at)
 			browse_to = t + 8000000;
+		/* what is on show is what plays, as it goes from one album to the next */
+		if ((l.state == LID_CLOSED ? scene.music == 2 && player_up(t) : l.state == LID_OPEN && scene.music) &&
+		    tune_at(&g, &d) && is_music(g) && (g != game || d != disc[g])) {
+			game = g;
+			disc[g] = d;
+			look_ahead();
+			redraw = 1;
+		}
 		if (l.state != LID_CLOSED) {
-			scene.music = juke;
+			scene.music = is_music(game);
 			browse_to = 0;
 		} else {
 			const int up = (scene.settled || scene.prev != LID_CLOSED) && player_up(t) ? 2 : 0;
@@ -1224,23 +1358,23 @@ int main(int argc, char **argv)
 		seen = flipped + period + period / 2;
 		if (seen < t)
 			seen = t + period;
-		missing = !lib.n || (juke ? tune.failed : core_failed());
-		scene.ready = missing || (!juke && core_ready());
+		missing = !lib.n || (is_music(game) ? tune.failed && due == NOT_DUE : core_failed());
+		scene.ready = missing || (!is_music(game) && core_ready());
 		scene_frame(&scene, &l, t, seen, &frame);
 		frame.art = art_get(lib.n ? art_of(game, disc[game]) : 0);
 
 		hurry(l.state == LID_OPENING ||
 		      (l.state == LID_OPEN && frame.game < 1 && frame.player < 1) || pick.down ||
 		      pick.at);
-		core_run(l.state != LID_CLOSED && scene.t_game && !missing && !juke);
-		if (l.state == LID_OPEN && scene.t_game && !juke && tune.playing) {
+		core_run(l.state != LID_CLOSED && scene.t_game && !missing && !is_music(game));
+		if (l.state == LID_OPEN && scene.t_game && !is_music(game) && tune.playing) {
 			hard = conf.crossfade < .5f;
 			music_play(0, fade_ms());
 		}
 		if (l.state == LID_CLOSED)
 			hard = 0;
-		if (menu_step(l.state == LID_OPEN && !missing && !juke && core_ready(),
-			      l.state == LID_CLOSED, juke, audio_phones(), t))
+		if (menu_step(l.state == LID_OPEN && !missing && !is_music(game) && core_ready(),
+			      l.state == LID_CLOSED, mode != GAMES, audio_phones(), t))
 			core_restart();
 		backlight(juke_held() == JUKE_DARK ? 0 : juke_held() == JUKE_ASKS ?
 			  fminf(20, conf.brightness) : conf.brightness);
@@ -1284,7 +1418,7 @@ int main(int argc, char **argv)
 
 		if (l.state == LID_CLOSED && scene.settled) {
 			sliding = pick_step(t);
-			if ((conf.mode >= .5f) != juke) {
+			if (lrintf(conf.mode) != (int)mode) {
 				pick_catch();
 				pick.at = 0;
 				take_library(0);
@@ -1330,8 +1464,8 @@ int main(int argc, char **argv)
 		target = &bufs[back];
 		draw_game(!missing ? core_picture() :
 			  lib.n ? message("NO DISC", "THIS ONE CANNOT BE READ") :
-				  message(juke ? "NO MUSIC HERE" : "NO GAMES YET",
-					  juke ? "DISCS WITH CD TRACKS ARE LISTED" : "COPY THEM OVER BY USB"));
+				  message(mode == JUKE ? "NO MUSIC YET" : "NO GAMES YET",
+					  mode == JUKE ? "COPY SOME INTO THE MUSIC FOLDER" : "COPY THEM OVER BY USB"));
 		if (l.state == LID_CLOSED && scene.settled && !scene.music) {
 			pick_view(&slide, frame.art);
 			run(slide_job);
@@ -1340,7 +1474,8 @@ int main(int argc, char **argv)
 		}
 		if ((frame.player > .9f && l.state != LID_OPENING) || juke_held() != JUKE_FREE)
 			juke_draw(target->px, target->stride,
-				  l.state == LID_CLOSED ? art_quarter() : 0, &tune);
+				  l.state == LID_CLOSED ? art_quarter() : 0, &tune, lrintf(conf.shuffle),
+				  lrintf(conf.repeat));
 		if (menu_shown())
 			menu_draw(target->px, target->stride,
 				  l.state == LID_CLOSED ? art_quarter() : 0);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #define _GNU_SOURCE
 #include <ctype.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
@@ -14,20 +15,25 @@
 
 #include "audio.h"
 #include "music.h"
+#include "song.h"
+#include "tag.h"
 
 #define SECTOR		588		/* frames of sound; 75 a second */
 #define SHORTEST	(20 * 75)
 #define RING		(1 << 17)	/* frames: 3 s ahead */
 #define SOFT		240		/* frames, so that a jump does not click */
-#define MOST		99
+#define MOST		600
+#define MARKS		128
 
 struct track {
 	long first, sectors;	/* where in its file */
 	int file;		/* a .cue's */
 	int swapped;		/* high byte first */
+	int listed;		/* its place before any were left out */
+	int order;		/* of a song, by its tag */
 };
 struct disc_tracks {
-	int n, files;
+	int n, files, songs;
 	struct track t[MOST];
 	char file[MOST][PATH_LEN];
 };
@@ -71,7 +77,7 @@ static int list_chd(const char *path, struct disc_tracks *d)
 			int skip = *pre_type == 'V' && pre < sectors ? pre : 0;
 
 			if (!strcmp(type, "AUDIO") && d->n < MOST)
-				d->t[d->n++] = (struct track){ first + skip, sectors - skip, 0, 1 };
+				d->t[d->n++] = (struct track){ first + skip, sectors - skip, 0, 1, 0, 0 };
 			first += (sectors + 3) / 4 * 4;
 		}
 		at = big(e + 8, 8);
@@ -124,7 +130,7 @@ static int list_cue(const char *path, struct disc_tracks *d)
 			open_track = -1;
 			if (audio && index == 1 && d->n < MOST) {
 				open_track = d->n++;
-				d->t[open_track] = (struct track){ at, 0, file, swapped };
+				d->t[open_track] = (struct track){ at, 0, file, swapped, 0, 0 };
 			}
 		}
 	}
@@ -134,13 +140,58 @@ static int list_cue(const char *path, struct disc_tracks *d)
 	return 0;
 }
 
+static pthread_mutex_t listing = PTHREAD_MUTEX_INITIALIZER;	/* for this: */
+static const struct disc_tracks *sorting;
+static int by_order(const void *a, const void *b)
+{
+	const struct track *x = a, *y = b;
+
+	return x->order != y->order ? (x->order > y->order) - (x->order < y->order) :
+	       strcasecmp(sorting->file[x->file], sorting->file[y->file]);
+}
+
+/* The songs in a folder, or in several with line ends between. */
+static int list_songs(const char *path, struct disc_tracks *d)
+{
+	char folders[PATH_LEN], *rest, *folder;
+
+	snprintf(folders, sizeof(folders), "%s", path);
+	for (folder = strtok_r(folders, "\n", &rest); folder; folder = strtok_r(NULL, "\n", &rest)) {
+		struct dirent *e;
+		DIR *in = opendir(folder);
+
+		while (in && (e = readdir(in)) && d->n < MOST) {
+			struct tag t;
+
+			if (!is_song(e->d_name) || snprintf(d->file[d->n], PATH_LEN, "%s/%s", folder,
+							    e->d_name) >= PATH_LEN)
+				continue;
+			tag_read(d->file[d->n], &t);
+			d->t[d->n] = (struct track){ .file = d->n, .sectors = SHORTEST,
+				.order = t.disc * 10000 + (t.track ? t.track : 9999) };
+			d->n++;
+		}
+		if (in)
+			closedir(in);
+	}
+	d->files = d->n;
+	d->songs = 1;
+	sorting = d;
+	qsort(d->t, d->n, sizeof(d->t[0]), by_order);
+	return 0;
+}
+
 static int list(const char *path, struct disc_tracks *d)
 {
+	struct stat st;
+
 	const char *dot = strrchr(path, '.');
 	int n = 0, r = -1;
 
-	d->n = d->files = 0;
-	if (dot && !strcasecmp(dot, ".chd"))
+	d->n = d->files = d->songs = 0;
+	if (strchr(path, '\n') || (!stat(path, &st) && S_ISDIR(st.st_mode)))
+		r = list_songs(path, d);
+	else if (dot && !strcasecmp(dot, ".chd"))
 		r = list_chd(path, d);
 	else if (dot && !strcasecmp(dot, ".cue"))
 		r = list_cue(path, d);
@@ -148,14 +199,20 @@ static int list(const char *path, struct disc_tracks *d)
 		if (d->t[i].sectors >= SHORTEST)
 			d->t[n++] = d->t[i];
 	d->n = n;
+	for (int i = 0; i < n; i++)
+		d->t[i].listed = i;
 	return r;
 }
 
 int music_tunes(const char *path)
 {
 	static struct disc_tracks d;	/* the main thread's */
+	int n;
 
-	return list(path, &d) ? 0 : d.n;
+	pthread_mutex_lock(&listing);
+	n = list(path, &d) ? 0 : d.n;
+	pthread_mutex_unlock(&listing);
+	return n;
 }
 
 /* --- reading it, on the reader's thread --- */
@@ -177,14 +234,19 @@ static void shut(void)
 	if (bin >= 0)
 		close(bin);
 	bin = -1;
+	song_close();
 }
 
 static int reach(const char *path)
 {
 	const chd_header *h;
+	int r;
 
 	shut();
-	if (list(path, &disc) || !disc.n)
+	pthread_mutex_lock(&listing);
+	r = list(path, &disc);
+	pthread_mutex_unlock(&listing);
+	if (r || !disc.n)
 		return -1;
 	if (disc.files)
 		return 0;
@@ -252,7 +314,7 @@ static pthread_cond_t wanted = PTHREAD_COND_INITIALIZER;	/* for the feeder */
 /* all of it under the lock */
 static int16_t ring[RING][2];
 static uint64_t put, got;		/* frames, ever */
-static struct { uint64_t at; int track; long from; } mark[8];	/* what they were of */
+static struct { uint64_t at; int track; long from; } mark[MARKS];	/* what they were of */
 static unsigned int marks;
 static struct music_now now;
 static char want_path[PATH_LEN];
@@ -261,25 +323,82 @@ static int held;			/* a new disc: not into the old one's fade */
 static uint64_t held_at;		/* from here on */
 static int want_track = -1;		/* a jump, or -1 */
 static long want_from;			/* frames into it */
-static long length[MOST];		/* frames */
+static long length[MOST];		/* frames; of a song only once it was opened */
+static int order[MOST];			/* the tracks as they are to be played */
+static int shuffle, repeat_one, repeat_all, alone;
+static int want_listed;
+static int reading;			/* the track that goes into the ring now */
 
 static void add_mark(int track, long from)
 {
-	mark[marks % 8].at = put;
-	mark[marks % 8].track = track;
-	mark[marks++ % 8].from = from;
+	mark[marks % MARKS].at = put;
+	mark[marks % MARKS].track = track;
+	mark[marks++ % MARKS].from = from;
 }
 
 /* Where the sound is, in frames. */
 static long place(int *track)
 {
-	for (unsigned int i = marks; i-- && marks - i <= 8; )
-		if (mark[i % 8].at <= got + SOFT) {	/* past the end of what was dropped */
-			*track = mark[i % 8].track;
-			return mark[i % 8].from + (got > mark[i % 8].at ? got - mark[i % 8].at : 0);
+	for (unsigned int i = marks; i-- && marks - i <= MARKS; )
+		if (mark[i % MARKS].at <= got + SOFT) {	/* past the end of what was dropped */
+			*track = mark[i % MARKS].track;
+			return mark[i % MARKS].from + (got > mark[i % MARKS].at ? got - mark[i % MARKS].at : 0);
 		}
 	*track = 0;
 	return 0;
+}
+
+/* Puts the tracks in order, FIRST at the front if they are shuffled; -1: any. */
+static void arrange(int first)
+{
+	const int n = now.tracks;
+
+	for (int i = 0; i < n; i++)
+		order[i] = i;
+	if (!shuffle)
+		return;
+	for (int i = n - 1; i > 0; i--) {
+		int k = rand() % (i + 1), was = order[i];
+
+		order[i] = order[k];
+		order[k] = was;
+	}
+	for (int i = 0; i < n; i++)
+		if (order[i] == first) {
+			order[i] = order[0];
+			order[0] = first;
+		}
+}
+
+static int turn_of(int track)
+{
+	for (int i = 0; i < now.tracks; i++)
+		if (order[i] == track)
+			return i;
+	return 0;
+}
+
+/* The one after TRACK when that ends, or -1. SILENT: there was nothing in it. */
+static int after(int track, int silent)
+{
+	int i = turn_of(track) + 1;
+
+	if (repeat_one && !silent)
+		return track;
+	if (alone)
+		return -1;
+	if (i < now.tracks)
+		return order[i];
+	if (!repeat_all)
+		return -1;
+	if (shuffle && now.tracks > 1) {	/* anew, and not the same one twice */
+		arrange(-1);
+		if (order[0] == track) {
+			order[0] = order[now.tracks - 1];
+			order[now.tracks - 1] = track;
+		}
+	}
+	return order[0];
 }
 
 /* Drops what waits, but for a few frames that end it softly. */
@@ -309,7 +428,8 @@ int music_read(int16_t *lr, int frames)
 	got += n;
 	if (!n && ended && !held) {	/* the disc is over: back to its start */
 		playing = ended = 0;
-		want_track = 0;
+		now.over++;
+		want_track = order[0];
 		want_from = 0;
 		n = -1;
 	}
@@ -319,30 +439,46 @@ int music_read(int16_t *lr, int frames)
 	return n;
 }
 
+/* The next frames of the track being read, AT frames into it; fewer at its end. */
+static int read_on(const struct track *t, long at, int16_t *lr, int frames)
+{
+	int n = 0;
+
+	if (disc.songs)
+		return song_read(lr, frames);
+	for (; n + SECTOR <= frames && at / SECTOR < t->sectors; n += SECTOR, at += SECTOR)
+		sector(t, at / SECTOR, lr + n * 2);
+	return n;
+}
+
 static void *reader(void *arg)
 {
 	static int16_t lr[8 * SECTOR][2];
-	int track = 0, fresh = 0;
-	long at = 0;		/* sectors into it */
+	int fresh = 0;		/* it does not follow on what was read before */
+	int begin = 0;		/* a track is to be started, AT frames into it */
+	int empty = 0;		/* tracks in a row with nothing in them */
+	long at = 0;
 
 	(void)arg;
 	pthread_mutex_lock(&lock);
 	for (;;) {
 		if (want_load) {
 			char path[PATH_LEN];
-			int ok, n = 0;
+			int ok, n = 0, listed, over = now.over;
 
 			want_load = 0;
 			want_track = -1;
+			listed = want_listed;
 			memcpy(path, want_path, sizeof(path));
 			memset(&now, 0, sizeof(now));
+			now.over = over;
 			memcpy(now.path, path, sizeof(path));
 			pthread_mutex_unlock(&lock);
 			ok = *path && !reach(path);
 			if (!*path)
 				shut();
 			for (int i = 0; ok && i < disc.n; i++)
-				if (heard(&disc.t[i]))
+				if (disc.songs || heard(&disc.t[i]))
 					disc.t[n++] = disc.t[i];
 			pthread_mutex_lock(&lock);
 			if (want_load)
@@ -352,47 +488,65 @@ static void *reader(void *arg)
 			held_at = put;
 			disc.n = now.tracks = n;
 			for (int i = 0; i < n; i++)
-				length[i] = disc.t[i].sectors * SECTOR;
+				length[i] = disc.songs ? 0 : disc.t[i].sectors * SECTOR;
 			now.loaded = n > 0;
 			now.failed = !n && *path;
-			track = at = 0;
-			fresh = 1;
-			add_mark(0, 0);
+			reading = 0;
+			while (listed > 0 && reading + 1 < n && disc.t[reading].listed < listed)
+				reading++;
+			arrange(listed < 0 ? -1 : reading);
+			if (listed < 0 && n)
+				reading = order[0];
+			at = empty = 0;
+			fresh = begin = 1;
+			add_mark(reading, 0);
 			continue;
 		}
 		if (now.loaded && want_track >= 0) {
 			flush();
-			track = want_track;
-			at = want_from / SECTOR;
+			reading = want_track;
+			at = want_from / SECTOR * SECTOR;
 			want_track = -1;
-			fresh = 1;
-			add_mark(track, at * SECTOR);
+			empty = 0;
+			fresh = begin = 1;
+			add_mark(reading, at);
 			continue;
 		}
 		if (now.loaded && !ended && put - got < RING - 8 * SECTOR) {
-			const struct track *t = &disc.t[track];
-			int n = t->sectors - at < 8 ? t->sectors - at : 8;
+			const struct track *t = &disc.t[reading];
+			long all = -1;
+			int n, next;
 
 			pthread_mutex_unlock(&lock);
-			for (int i = 0; i < n; i++)
-				sector(t, at + i, lr[i * SECTOR]);
-			for (int i = 0; fresh && i < SOFT && i < n * SECTOR; i++)
+			if (begin && disc.songs) {
+				all = song_open(disc.file[t->file]) ? 0 : song_frames();
+				song_seek(at);
+			}
+			n = read_on(t, at, lr[0], 8 * SECTOR);
+			for (int i = 0; fresh && i < SOFT && i < n; i++)
 				for (int c = 0; c < 2; c++)
 					lr[i][c] = lr[i][c] * i / SOFT;
 			pthread_mutex_lock(&lock);
+			if (all >= 0 && !want_load)
+				length[reading] = all;
 			if (want_load || want_track >= 0)
 				continue;
-			fresh = 0;
-			for (int i = 0; i < n * SECTOR; i++)
+			empty = n || !begin ? 0 : empty + 1;
+			fresh = begin = 0;
+			for (int i = 0; i < n; i++)
 				memcpy(ring[(put + i) % RING], lr[i], 4);
-			put += n * SECTOR;
+			put += n;
 			at += n;
-			if (at >= t->sectors) {
+			if (n == 8 * SECTOR)
+				continue;
+			next = empty > now.tracks ? -1 : after(reading, empty > 0);
+			if (next < 0) {
+				ended = 1;
+			} else {
+				reading = next;
 				at = 0;
-				if (++track < disc.n)
-					add_mark(track, 0);
-				else
-					ended = 1;
+				begin = 1;
+				add_mark(reading, 0);
 			}
 			continue;
 		}
@@ -436,9 +590,10 @@ void music_start(void)
 	pthread_setschedparam(th, SCHED_FIFO, &rt);
 }
 
-void music_load(const char *path, int fade_ms)
+void music_load(const char *path, int fade_ms, int listed)
 {
 	pthread_mutex_lock(&lock);
+	want_listed = listed;
 	snprintf(want_path, sizeof(want_path), "%s", path);
 	want_load = 1;
 	playing = 0;
@@ -487,10 +642,33 @@ void music_skip(int way)
 		long at = heading(&track);
 
 		if (way > 0)
-			track = (track + 1) % now.tracks;
+			track = order[(turn_of(track) + 1) % now.tracks];
 		else if (at < 3 * 44100)
-			track = track ? track - 1 : now.tracks - 1;
+			track = order[(turn_of(track) + now.tracks - 1) % now.tracks];
 		jump(track, 0);
+	}
+	pthread_mutex_unlock(&lock);
+}
+
+void music_order(int shuffled, int one, int all, int only)
+{
+	pthread_mutex_lock(&lock);
+	if (shuffled != shuffle || one != repeat_one || all != repeat_all || only != alone) {
+		int track = 0;
+		long at = 0;
+
+		if (now.loaded)
+			at = heading(&track);
+		if (shuffled != shuffle) {
+			shuffle = shuffled;
+			arrange(track);
+		}
+		repeat_one = one;
+		repeat_all = all;
+		alone = only;
+		/* what was read ahead may not be what comes next any more */
+		if (now.loaded && want_track < 0 && (ended || reading != track))
+			jump(track, at);
 	}
 	pthread_mutex_unlock(&lock);
 }
@@ -503,7 +681,7 @@ void music_seek(float seconds)
 		long to = seconds * 44100;
 
 		heading(&track);
-		if (to > length[track] - 44100)
+		if (length[track] && to > length[track] - 44100)
 			to = length[track] - 44100;
 		jump(track, to < 0 ? 0 : to);
 	}
@@ -516,6 +694,7 @@ void music_now(struct music_now *out)
 	if (now.loaded) {
 		now.pos = heading(&now.track) / 44100.f;
 		now.len = length[now.track] / 44100.f;
+		now.listed = disc.t[now.track].listed;
 	}
 	now.playing = playing;
 	*out = now;

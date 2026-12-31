@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "library.h"
+#include "tag.h"
 
 #define DEEP 4		/* folders in folders */
 
@@ -59,7 +60,7 @@ static int by_path(const void *a, const void *b)
 
 static void walk(struct files *all, const char *folder, int deep, int top)
 {
-	static const char *const ours[] = { "boxart", "media", "saves", "flips", NULL };
+	static const char *const ours[] = { "boxart", "media", "music", "saves", "flips", NULL };
 	struct dirent *e;
 	DIR *d = opendir(folder);
 
@@ -337,6 +338,120 @@ void library_scan(struct library *l, const char *const *roots, int n)
 	free(all.f);
 	free(covers.f);
 	free(labels.f);
+}
+
+/* The folder's own picture, or the first song that has one. */
+static void album_picture(const char *folder, char *out, struct files *songs)
+{
+	static const char *const names[] = { "cover", "folder", "front", NULL };
+	static const char *const ends[] = { "jpg", "png", "jpeg", NULL };
+	struct dirent *e;
+	DIR *d = opendir(folder);
+	int best = 99;
+
+	while (d && (e = readdir(d)))
+		for (int i = 0; names[i]; i++)
+			for (int k = 0; ends[k]; k++) {
+				char name[32];
+
+				snprintf(name, sizeof(name), "%s.%s", names[i], ends[k]);
+				if (i * 3 + k < best && !strcasecmp(e->d_name, name) &&
+				    snprintf(out, PATH_LEN, "%s/%s", folder, e->d_name) < PATH_LEN)
+					best = i * 3 + k;
+			}
+	if (d)
+		closedir(d);
+	if (best == 99)
+		*out = 0;
+	for (int i = 0; !*out && songs && i < songs->n; i++) {
+		struct tag t;
+
+		tag_read(songs->f[i].path, &t);
+		if (t.picture)
+			copy(out, PATH_LEN, songs->f[i].path);
+	}
+}
+
+static void add_album(struct library *l, const char *name, const char *path, const char *picture,
+		      int tunes)
+{
+	struct game *g = new_game(l, name);
+	struct disc *d = &g->disc[0];
+	struct stat st;
+
+	g->album = g->discs = 1;
+	copy(d->path, sizeof(d->path), path);
+	copy(d->title, sizeof(d->title), name);
+	d->number = 1;
+	d->tunes = tunes;
+	copy(d->cover, sizeof(d->cover), picture);
+	copy(d->label, sizeof(d->label), picture);
+	if (*picture && !stat(picture, &st))
+		d->drawn = st.st_mtim.tv_sec * 1000 + st.st_mtim.tv_nsec / 1000000;
+}
+
+/* LOOSE gets the folders that have songs outside of any album, and SONGS those. */
+static void find_albums(struct library *l, const char *folder, int deep, char *loose,
+			struct files *songs)
+{
+	struct files here = { 0 }, *to = songs ? songs : &here;
+	const int before = to->n;
+	struct dirent *e;
+	DIR *d = opendir(folder);
+
+	while (d && (e = readdir(d))) {
+		char path[PATH_LEN];
+		struct stat st;
+
+		if (e->d_name[0] == '.' ||
+		    snprintf(path, sizeof(path), "%s/%s", folder, e->d_name) >= (int)sizeof(path) ||
+		    stat(path, &st))
+			continue;
+		if (S_ISDIR(st.st_mode) && deep > 1)
+			find_albums(l, path, deep - 1, NULL, NULL);
+		else if (S_ISREG(st.st_mode) && is_song(e->d_name))
+			add(to, folder, e->d_name);
+	}
+	if (d)
+		closedir(d);
+	if (to->n == before)
+		return;
+	if (songs) {
+		size_t n = strlen(loose);
+
+		if (n + strlen(folder) + 2 < PATH_LEN)
+			sprintf(loose + n, "%s%s", n ? "\n" : "", folder);
+	} else {
+		char picture[PATH_LEN];
+
+		qsort(here.f, here.n, sizeof(here.f[0]), by_path);
+		album_picture(folder, picture, &here);
+		add_album(l, strrchr(folder, '/') + 1, folder, picture, here.n);
+		free(here.f);
+	}
+}
+
+void library_albums(struct library *l, const char *const *roots, int n)
+{
+	char loose[PATH_LEN] = "", picture[PATH_LEN] = "";
+	struct files songs = { 0 };
+
+	for (int i = 0; i < n; i++) {
+		char path[PATH_LEN];
+
+		snprintf(path, sizeof(path), "%s/music", roots[i]);
+		find_albums(l, path, 3, loose, &songs);
+		/* one song's picture is not that of them all */
+		if (!*picture)
+			album_picture(path, picture, NULL);
+	}
+	if (!*picture && songs.n == 1)
+		album_picture("", picture, &songs);
+	if (*loose)
+		add_album(l, "Unsorted", loose, picture, songs.n);
+	free(songs.f);
+	if (l->n)
+		qsort(l->game, l->n, sizeof(l->game[0]), by_title);
 }
 
 void library_free(struct library *l)

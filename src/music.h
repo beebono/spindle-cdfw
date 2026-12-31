@@ -6,21 +6,28 @@
 #include "library.h"
 
 /*
- * Plays the audio tracks of a disc image (.chd or .cue), on threads of its
- * own; nothing here waits. Tracks under 20 s are left out as jingles and
- * effects, and so are silent ones, which some discs have in place of music.
+ * Plays the audio tracks of a disc image (.chd or .cue), or the songs in an
+ * album's folder, on threads of its own; nothing here waits. Of a disc's tracks
+ * those under 20 s are left out as jingles and effects, and so are silent ones,
+ * which some discs have in place of music.
  */
 struct music_now {
 	char path[PATH_LEN];	/* the image, or "" */
 	int loaded, failed;	/* neither: it is being looked at */
 	int playing;
 	int track, tracks;	/* from 0 */
+	int listed;		/* the track among what music_tunes() counts */
+	int over;		/* goes up when it has come to its end by itself */
 	float pos, len;		/* seconds */
 };
 
-int music_tunes(const char *path);	/* how many such tracks, by its header alone */
+int music_tunes(const char *path);	/* how many, without a look at what they sound like */
 void music_start(void);
-void music_load(const char *path, int fade_ms);	/* stops what plays */
+/* Stops what plays. LISTED: the track to begin with, or -1 for what the order says. */
+void music_load(const char *path, int fade_ms, int listed);
+/* In a random order; the one track over and over; all of it over and over; or only the
+ * one track, as someone else sees to the next. */
+void music_order(int shuffle, int repeat_one, int repeat_all, int alone);
 void music_play(int on, int fade_ms);
 void music_skip(int way);		/* back goes to this one's start first */
 void music_seek(float seconds);
