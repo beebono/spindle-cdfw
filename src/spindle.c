@@ -1158,6 +1158,19 @@ static const struct { int code, id; } pad_map[] = {
 	{ BTN_TL2, RETRO_DEVICE_ID_JOYPAD_L2 }, { BTN_TR2, RETRO_DEVICE_ID_JOYPAD_R2 },
 };
 
+/* The screen's brightness, %: lower once the player is on show and left alone
+ * since USED. Down slowly, and back at once as it is touched. */
+static float lit(int64_t t, int64_t used)
+{
+	static int64_t last;
+	static float down;		/* 0..1 */
+	const float dt = fminf(.25f, (t - last) / 1e6f);
+
+	last = t;
+	down = t - used > conf.dim_s * 1000000 ? fminf(1, down + dt / 1.5f) : fmaxf(0, down - dt / .15f);
+	return conf.brightness - fmaxf(0, conf.brightness - conf.dim) * down;
+}
+
 /* What lies at the screen's edge turns with it: gone the one way, then there the other. */
 struct edge { float a; int quarter; };
 static int edge_step(struct edge *e, int wanted, int quarter)	/* 1 while on its way */
@@ -1197,6 +1210,7 @@ int main(int argc, char **argv)
 	int dozed = 0;			/* was suspended with the lid open */
 	int64_t power_at = 0;		/* the power key went down, and is still */
 	int off = 0;
+	int64_t used = 0;		/* when there was last a finger or a button on it */
 	int64_t weighed = 0;		/* when the battery's current was last logged */
 	int closed, back = 1, gyro, redraw = 1, frames = 0, late = 0;
 	int64_t flipped = 0, checked = 0, cost = 0, worst = 0, began = 0, start = now_us();
@@ -1288,6 +1302,7 @@ int main(int argc, char **argv)
 			/* Hold while music plays, else sleep; once let go, as held on it
 			 * is for turning the console off. The press that ended a sleep is
 			 * seen here too, and is for neither. */
+			used = now_us();
 			if (ev.type == EV_KEY && ev.value == 1 && ev.code == KEY_POWER) {
 				if (now_us() - slept_till < 1000000)
 					dozed = tired = 0;
@@ -1352,6 +1367,7 @@ int main(int argc, char **argv)
 		while (in[PAD].fd >= 0 && read(in[PAD].fd, &ev, sizeof(ev)) == sizeof(ev)) {
 			if (ev.type != EV_KEY)
 				continue;
+			used = now_us();
 			for (size_t i = 0; i < sizeof(pad_map) / sizeof(pad_map[0]); i++)
 				if (pad_map[i].code == ev.code)
 					pad = ev.value ? pad | 1u << pad_map[i].id :
@@ -1389,6 +1405,7 @@ int main(int argc, char **argv)
 		while (in[TOUCH].fd >= 0 && read(in[TOUCH].fd, &ev, sizeof(ev)) == sizeof(ev)) {
 			static int begun, ended, finger;
 
+			used = now_us();
 			if (ev.type == EV_ABS && ev.code == ABS_X)
 				pick.x = ev.value;
 			else if (ev.type == EV_ABS && ev.code == ABS_Y)
@@ -1588,8 +1605,11 @@ int main(int argc, char **argv)
 			display_power(1);
 			sleep_deeper(0);
 		}
+		if (juke_held() != JUKE_FREE || l.state == LID_OPENING || frame.player < .9f ||
+		    (l.state == LID_CLOSED && !scene.music))
+			used = t;
 		backlight(juke_held() == JUKE_DARK ? 0 : juke_held() == JUKE_ASKS ?
-			  fminf(20, conf.brightness) : conf.brightness);
+			  fminf(20, conf.brightness) : lit(t, used));
 		/* what was pressed in the menu is not for the game, until let go */
 		spent = menu_shown() ? pad : spent & pad;
 		core_pad(menu_shown() || l.state == LID_CLOSED ? 0 : pad & ~spent);

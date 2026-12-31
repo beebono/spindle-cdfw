@@ -107,6 +107,9 @@ At the top of the menu is the battery, in four slices; at 10% and under it is em
 A bolt beside it, and in the corner of the covers and of the player, means that the cable is powering the
 console, still charging or full.
 
+With music on show, the screen dims to 30% after half a minute without a touch or a button,
+and any of them brings it back: `dim` and `dim_s` in the settings' file. `dim 100` is never.
+
 Saves go to `/games/saves`. Every setting is in `/games/spindle.conf`; `developer 1` there
 puts them all in the menu.
 

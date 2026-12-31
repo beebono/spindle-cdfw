@@ -73,6 +73,9 @@ const struct param params[] = {
 	{ "cross_ms", &conf.cross_ms, 700, 100, 50, 5000, "how long that takes the music" },
 	{ "off_ms", &conf.off_ms, 2000, 250, 1000, 6000, "the power button held this long turns the console off" },
 	{ "play_spin", &conf.play_spin, .55, .05, 0, 8, "turns a second while music plays" },
+	{ "dim", &conf.dim, 30, 5, 5, 100,
+	  "the screen's brightness, %, once the music player is left alone; as \"brightness\" or above: never" },
+	{ "dim_s", &conf.dim_s, 30, 5, 5, 600, "seconds without a touch or a button until then" },
 	{ "developer", &conf.developer, 0, 1, 0, 1, "1: the menu lists all of these" },
 };
 const int n_params = sizeof(params) / sizeof(params[0]);
