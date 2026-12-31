@@ -3,10 +3,12 @@
 Custom firmware for the Anbernic RG Rotate (Unisoc T618) that makes it one
 purpose-built object: a pocket PS1 whose swivel is the disc lid.
 
-**State:** bring-up. It boots on an RG Rotate: all eight cores, the panel, touch,
-the pad, the hall switch, the battery, the sound card, both coprocessors, MTP and
-the USB console come up, and the motion sensor can be read. USB audio is untested.
-There is no frontend.
+With the lid closed it shows the covers of your games. Opening the lid spins the disc up
+and starts the game; closing it pauses and saves, and opening it again goes on from there.
+It plays music albums as well.
+
+**State:** nearly at its first beta, and running on two consoles. Games, saves, disc
+swaps, music, USB-C headphones, sleep and file transfer over USB work.
 
 ## Build
 
@@ -85,16 +87,35 @@ games' file names.
 `tools/getart.py FOLDER` does the same for developers who have ScreenScraper
 developer credentials of their own. None come with it; keep yours out of forks.
 
-### Sleep
+No BIOS file is needed: arqPSX's own open one is used.
+
+## Playing
+
+- **Choose:** with the lid closed, swipe sideways for games, and up and down for the discs
+  of one. A hard flick goes past several games; L1 and R1 go to the previous and next letter.
+- **Play:** open the lid. The disc follows it, and the game starts or goes on.
+- **Stop:** close the lid. The game pauses and is saved.
+- **Swap discs:** close the lid, swipe up or down to the other disc, and open it again.
+
+The side button shows a menu, with the lid open or closed: volume, brightness, how strongly
+the game and the disc shake the console, and, in a game, a restart (hold right or Cross).
+MODE and CROSSFADE are about music, see below; MODE is there with the lid closed only. The
+side button or Circle closes the menu. With the lid closed, drag the bars, or choose a row
+with L1 and R1 and change it with L2 and R2.
+
+Saves go to `/games/saves`. Every setting is in `/games/spindle.conf`; `developer 1` there
+puts them all in the menu.
+
+## Sleep and power
 
 A short press of the power button puts the console to sleep, in a game too, which is
-saved first. The button or opening the lid wakes it, in about a second. While music plays
-with the lid closed it locks instead: see below.
+saved first. The button or opening the lid wakes it, in about a second; closing the lid
+does not. While music plays with the lid closed it locks instead: see below.
 
 Held for two seconds, the button turns the console off. It goes dark and buzzes when it
-can be let go; a game is saved first.
+can be let go; a game is saved first. With a USB cable in, it starts again by itself.
 
-### Music
+## Music
 
 Albums go in a `music` folder beside the games, a folder each, as `.mp3` or `.wav`. They
 are played by the track numbers in their tags. The picture is a `cover.jpg` or `.png` in
@@ -128,6 +149,7 @@ A game that is opened fades the music out; CROSSFADE in the menu makes it stop a
 - The CM4 does not stream the motion sensor to Linux, so the kernel's driver for it
   gives nothing. `src/imu.c` reads the chip's registers through the CM4 instead.
 - An SD card put in after boot is not noticed.
+- The battery's level is not shown.
 - The GPU's userspace is not in the image. `spindle` draws with the CPU.
 
 There is no Wi-Fi or Bluetooth, on purpose: the drivers are not built and the
@@ -137,17 +159,8 @@ module is never powered.
 
 - `board/rg-rotate/`: device tree, kernel configuration and patches, first
   stage, root file system overlay, installer.
-- `src/`: the console's own programs. `spindle` is what it shows from boot on:
-  covers to swipe through with the lid closed (sideways for games, up and down
-  for the discs of one; a hard flick goes past several games, and L1 and R1 go
-  to the previous and next letter), a disc that follows the lid as it opens, and the game.
-  Closing the lid pauses and saves. The side button shows a
-  menu, with the lid open or closed: volume, brightness, GAME or JUKE, how strongly the game and the
-  disc's motor shake it, and, in a game, a restart (hold right or Cross).
-  Circle closes it, as the side button does. With the lid closed,
-  drag the bars, or use L1 and R1 for the row and L2 and R2 to change it. Every setting
-  is in `/games/spindle.conf`; `developer 1` there puts them all in the menu; saves go to `/games/saves`, the log to
-  `/var/log/spindle.log`.
+- `src/`: the console's own programs. `spindle` is all that it shows, from boot on. Its
+  log is `/var/log/spindle.log`, gone at a restart.
   `fliplog` logs the lid's motion to `/games/flips`. `make -C src replay` builds
   a tool for the computer that puts such logs through the same lid tracker and
   animation, and `tools/library-test.sh` checks which games are found in a folder.
