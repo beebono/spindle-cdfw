@@ -801,7 +801,7 @@ int main(int argc, char **argv)
 	int closed, back = 1, gyro, redraw = 1, frames = 0, late = 0;
 	int64_t flipped = 0, checked = 0, cost = 0, worst = 0, began = 0, start = now_us();
 	enum lid_state was;
-	unsigned int read_at = 0, pad = 0, news = 0;
+	unsigned int read_at = 0, pad = 0, news = 0, spent = 0;
 	int quarter;
 	const char *so = getenv("SPINDLE_CORE");
 	struct scene scene;
@@ -906,6 +906,8 @@ int main(int argc, char **argv)
 				if (pad_map[i].code == ev.code)
 					pad = ev.value ? pad | 1u << pad_map[i].id :
 							 pad & ~(1u << pad_map[i].id);
+			if (menu_shown())
+				spent |= pad;	/* it may close it */
 			menu_key(ev.code, ev.value, now_us());
 			redraw |= menu_shown();
 			if (!ev.value)
@@ -993,7 +995,9 @@ int main(int argc, char **argv)
 		if (menu_step(l.state == LID_OPEN && !missing && core_ready(), t))
 			core_restart();
 		backlight();
-		core_pad(menu_shown() || l.state == LID_CLOSED ? 0 : pad);
+		/* what was pressed in the menu is not for the game, until let go */
+		spent = menu_shown() ? pad : spent & pad;
+		core_pad(menu_shown() || l.state == LID_CLOSED ? 0 : pad & ~spent);
 		audio_level(conf.volume < 1 || l.state == LID_CLOSED ? 0 :
 			    frame.game * powf(10, (conf.volume - 17) * 3 / 20));
 		buzz = menu_buzz(t);

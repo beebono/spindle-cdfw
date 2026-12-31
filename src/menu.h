@@ -8,7 +8,7 @@
 /*
  * The menu over the covers or the game. Up, down, left and right by the
  * D-pad; or L1, R1, L2 and R2, which are in reach with the lid closed; or by
- * touch. With "developer 1" in the settings it lists every one of them.
+ * touch. Cross can be held for a restart too, and Circle closes it. With "developer 1" in the settings it lists every one of them.
  */
 int menu_shown(void);
 void menu_toggle(void);

@@ -9,6 +9,10 @@
 #define WIDE	560
 #define ROW	92
 #define PAD	24
+/* The kernel names these by the letters on them: A is on the right, B below. */
+#define CROSS	BTN_B
+#define CIRCLE	BTN_A
+
 #define HOLD_US	1000000		/* to restart: it loses the place in the game */
 
 static const struct { const char *label; float *v; } rows[] = {
@@ -85,6 +89,8 @@ void menu_key(int code, int down, int64_t t)
 
 	if (!shown || touching)
 		return;
+	if (code == CROSS && chosen == settings())
+		way = 1;
 	if (!down) {
 		if (way == held)
 			held = 0;
@@ -100,6 +106,8 @@ void menu_key(int code, int down, int64_t t)
 		again = t + 400000;
 		if (chosen < settings())
 			nudge(t);
+	} else if (code == CIRCLE) {
+		menu_shut();
 	} else if (code == BTN_START && all() && chosen < settings()) {
 		set(setting(chosen), setting(chosen)->def, t);
 	}

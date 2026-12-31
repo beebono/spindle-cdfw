@@ -104,7 +104,8 @@ module is never powered.
   to the previous and next letter), a disc that follows the lid as it opens, and the game.
   Closing the lid pauses and saves. The side button shows a
   menu, with the lid open or closed: volume, brightness, how strongly the game and the
-  disc's motor shake it, and, in a game, a restart (hold right). With the lid closed,
+  disc's motor shake it, and, in a game, a restart (hold right or Cross).
+  Circle closes it, as the side button does. With the lid closed,
   drag the bars, or use L1 and R1 for the row and L2 and R2 to change it. Every setting
   is in `/games/spindle.conf`; `developer 1` there puts them all in the menu; saves go to `/games/saves`, the log to
   `/var/log/spindle.log`.
