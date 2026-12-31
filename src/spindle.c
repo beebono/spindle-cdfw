@@ -1180,6 +1180,8 @@ int main(int argc, char **argv)
 	int tired = 0;			/* to be suspended once the game has stopped */
 	int64_t slept_till = 0, quiet = 0;
 	int dozed = 0;			/* was suspended with the lid open */
+	int64_t power_at = 0;		/* the power key went down, and is still */
+	int off = 0;
 	int64_t weighed = 0;		/* when the battery's current was last logged */
 	int closed, back = 1, gyro, redraw = 1, frames = 0, late = 0;
 	int64_t flipped = 0, checked = 0, cost = 0, worst = 0, began = 0, start = now_us();
@@ -1268,12 +1270,18 @@ int main(int argc, char **argv)
 			usleep(wait - t);
 
 		while (read(in[HALL].fd, &ev, sizeof(ev)) == sizeof(ev)) {
+			/* Hold while music plays, else sleep; once let go, as held on it
+			 * is for turning the console off. The press that ended a sleep is
+			 * seen here too, and is for neither. */
 			if (ev.type == EV_KEY && ev.value == 1 && ev.code == KEY_POWER) {
-				/* Hold while music plays, else sleep. The press that ended
-				 * that is seen here too. */
-				if (now_us() - slept_till < 1000000) {
+				if (now_us() - slept_till < 1000000)
 					dozed = tired = 0;
-				} else if (juke_held() != JUKE_FREE) {
+				else
+					power_at = now_us();
+			}
+			if (ev.type == EV_KEY && !ev.value && ev.code == KEY_POWER && power_at) {
+				power_at = 0;
+				if (juke_held() != JUKE_FREE) {
 					juke_ask(now_us());
 				} else if (!tune.playing && due == NOT_DUE) {
 					tired = 1;
@@ -1321,6 +1329,10 @@ int main(int argc, char **argv)
 				juke_put(WHEN_DOWN);
 			else if (!ev.value && lib.n)
 				core_want(&lib.game[game], disc[game]);
+		}
+		if (power_at && now_us() - power_at >= conf.off_ms * 1000) {
+			off = stop = 1;	/* the threads' end too */
+			break;
 		}
 		while (in[PAD].fd >= 0 && read(in[PAD].fd, &ev, sizeof(ev)) == sizeof(ev)) {
 			if (ev.type != EV_KEY)
@@ -1544,6 +1556,7 @@ int main(int argc, char **argv)
 			dozed = l.state != LID_CLOSED;
 			suspend(gyro, verbose);
 			slept_till = quiet = now_us();
+			power_at = 0;
 			if (juke_held() == JUKE_DARK)
 				juke_ask(slept_till);
 			tired = 0;
@@ -1634,7 +1647,8 @@ int main(int argc, char **argv)
 			sleep_deeper(1);
 			flipped = 0;
 			/* on time for what comes after the song */
-			poll(in, INPUTS, due != NOT_DUE ? 10 : !tune.playing || left > 3 ? 1000 : 50);
+			poll(in, INPUTS, due != NOT_DUE ? 10 :
+			     (!tune.playing || left > 3) && !power_at ? 1000 : 50);
 			continue;
 		}
 		if (l.state == LID_CLOSED && frame.still && !redraw && !sliding &&
@@ -1676,17 +1690,30 @@ int main(int argc, char **argv)
 		flipped = t;
 		back = !back;
 	}
+	if (off) {
+		/* dark, and felt: the key can be let go */
+		backlight(0);
+		rumble_set(.7f);
+		usleep(150000);
+	}
 	conf_keep(1);
 	sleep_deeper(0);
 	cores(1);
 	display_power(1);
-	backlight(conf.brightness);
+	backlight(off ? 0 : conf.brightness);
 	rumble_set(0);
 	hurry(0);
 	core_stop();
 	if (gyro) {
 		pthread_join(th, NULL);
 		imu_stop();
+	}
+	if (off) {
+		/* the game is saved; the rest is init's */
+		printf("turning off\n");
+		execl("/sbin/poweroff", "poweroff", (char *)NULL);
+		perror("poweroff");
+		return 1;
 	}
 	return 0;
 }

@@ -87,9 +87,12 @@ developer credentials of their own. None come with it; keep yours out of forks.
 
 ### Sleep
 
-The power button puts the console to sleep, in a game too, which is saved first. The
-button or opening the lid wakes it, in about a second. While music plays with the lid
-closed it locks instead: see below.
+A short press of the power button puts the console to sleep, in a game too, which is
+saved first. The button or opening the lid wakes it, in about a second. While music plays
+with the lid closed it locks instead: see below.
+
+Held for two seconds, the button turns the console off. It goes dark and buzzes when it
+can be let go; a game is saved first.
 
 ### Music
 
