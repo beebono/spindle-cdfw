@@ -28,11 +28,13 @@ moves it). In `build/output/images`:
 This replaces Android: its data is erased and it no longer starts. Going back
 means flashing the stock `.pac`.
 
-It needs [spd_dump](https://github.com/TomKing062/spreadtrum_flash) and the
-console's stock `.pac`, which the download loaders are taken from. With the
-console off, hold the FDL key and plug in USB, then:
+It needs [spd_dump](https://github.com/TomKing062/action_spd_dump_it) and the
+console's stock `.pac`, which the download loaders are taken from. Run
 
     make flash PAC=/path/to/stock.pac
+
+and, with the console off and its lid open, hold the Back button in the middle of the
+joypad and plug in USB.
 
 Only a console whose secure boot fuses are not blown accepts the unsigned SPL.
 
