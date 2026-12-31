@@ -13,7 +13,7 @@
 #define ASK_US	15000000
 #define DIM_US	500000		/* the handle's way back, before the screen goes dark */
 
-static int down_before, dragging;
+static int dragging;
 static enum juke_hold hold;
 static int64_t asked;		/* since when */
 static int sliding, strayed;
@@ -27,11 +27,8 @@ void juke_let_go(void)
 	dragging = 0;
 }
 
-int juke_touch(float u, float v, int down, const struct music_now *now)
+int juke_touch(float u, float v, int began, int down, const struct music_now *now)
 {
-	const int began = down && !down_before;
-
-	down_before = down;
 	if (began)
 		dragging = now->loaded && v > SIZE / 2 - TALL - 20;
 	if (!dragging)
@@ -71,23 +68,20 @@ void juke_ask(int64_t t)
 		hold = JUKE_ASKS;
 		asked = t;
 		sliding = 0;
-		strayed = down_before;	/* a finger that was there already is no answer */
 		slid = 0;
 		glide = 30;
 	}
 }
 
 /* From the handle all the way along, in one go. */
-int juke_slide(float u, float v, int down)
+int juke_slide(float u, float v, int began, int down)
 {
-	const int began = down && !down_before;
 	const float at = (u + LEN / 2.f) / LEN, near = SIZE / 2 - TALL - 20;
 
-	down_before = down;
-	if (!down || began)
+	if (began) {
 		strayed = 0;
-	if (began)
 		sliding = v > near && at < .12f;
+	}
 	if (!down || v < near - 100)
 		strayed |= sliding;
 	if (sliding && (!down || strayed)) {

@@ -933,7 +933,6 @@ int main(int argc, char **argv)
 	enum { HALL, PAD, TOUCH, INPUTS };
 	struct pollfd in[INPUTS];
 	int hard = 0;			/* no crossfade into this game */
-	int64_t side_at = 0;		/* the side button is held since */
 	int64_t weighed = 0;		/* when the battery's current was last logged */
 	int closed, back = 1, gyro, redraw = 1, frames = 0, late = 0;
 	int64_t flipped = 0, checked = 0, cost = 0, worst = 0, began = 0, start = now_us();
@@ -1019,7 +1018,23 @@ int main(int argc, char **argv)
 			usleep(wait - t);
 
 		while (read(in[HALL].fd, &ev, sizeof(ev)) == sizeof(ev)) {
-			if (ev.type == EV_KEY && ev.value && juke_held() == JUKE_FREE &&
+			if (ev.type == EV_KEY && ev.value == 1 && ev.code == KEY_POWER) {
+				/* Hold, for a disc that is playing or was just now */
+				if (juke_held() != JUKE_FREE) {
+					juke_ask(now_us());
+				} else if (juke && lid.state == LID_CLOSED && scene.settled &&
+					   (tune.playing || player_up(now_us()))) {
+					menu_shut();
+					pick_catch();
+					pick.down = pick.axis = 0;
+					pick.at = 0;
+					held = both = 0;
+					juke_hold(1);
+					if (verbose)
+						printf("locked\n");
+				}
+			}
+			if (ev.type == EV_KEY && ev.value && juke_held() != JUKE_DARK &&
 			    (ev.code == KEY_VOLUMEUP || ev.code == KEY_VOLUMEDOWN))
 				for (int i = 0; i < n_params; i++)
 					if (params[i].v == (audio_phones() ? &conf.phones : &conf.volume))
@@ -1039,7 +1054,6 @@ int main(int argc, char **argv)
 			juke_let_go();
 			if (juke_held() != JUKE_FREE)
 				juke_hold(0);
-			side_at = 0;
 			if (!ev.value && lib.n && juke)
 				juke_put(WHEN_DOWN);
 			else if (!ev.value && lib.n)
@@ -1052,25 +1066,8 @@ int main(int argc, char **argv)
 				if (pad_map[i].code == ev.code)
 					pad = ev.value ? pad | 1u << pad_map[i].id :
 							 pad & ~(1u << pad_map[i].id);
-			if (juke_held() != JUKE_FREE) {
-				if (ev.code == BTN_THUMBR && ev.value)
-					juke_ask(now_us());
+			if (juke_held() != JUKE_FREE)
 				continue;
-			}
-			/* where there is a player to lock, the menu takes holding it */
-			if (ev.code == BTN_THUMBR && ev.value && lid.state == LID_CLOSED &&
-			    scene.settled && !menu_shown() && player_up(now_us())) {
-				side_at = now_us();
-				continue;
-			}
-			if (ev.code == BTN_THUMBR && !ev.value && side_at) {
-				side_at = 0;
-				held = both = 0;
-				juke_hold(1);
-				if (verbose)
-					printf("locked\n");
-				continue;
-			}
 			if (menu_shown())
 				spent |= pad;	/* it may close it */
 			menu_key(ev.code, ev.value, now_us());
@@ -1107,12 +1104,13 @@ int main(int argc, char **argv)
 				pick.y = ev.value;
 			else if (ev.type == EV_KEY && ev.code == BTN_TOUCH)
 				*(ev.value ? &begun : &ended) = 1;
+			if (ev.type == EV_SYN)
+				finger = (finger || begun) && !ended;
 			if (ev.type == EV_SYN && juke_held() != JUKE_FREE) {
 				float u, v;
 
 				draw_to_cover(pick.x - SIZE / 2, pick.y - SIZE / 2, &u, &v);
-				finger = (finger || begun) && !ended;
-				if (juke_held() == JUKE_ASKS && juke_slide(u, v, finger)) {
+				if (juke_held() == JUKE_ASKS && juke_slide(u, v, begun, finger)) {
 					played = now_us();
 					browse_to = 0;
 					if (verbose)
@@ -1126,7 +1124,6 @@ int main(int argc, char **argv)
 
 				if (lid.state == LID_CLOSED)
 					draw_to_cover(x, y, &u, &v);
-				finger = (finger || begun) && !ended;
 				menu_touch(u, v, finger, now_us());
 				begun = ended = 0;
 				redraw = 1;
@@ -1137,8 +1134,7 @@ int main(int argc, char **argv)
 
 				if (lid.state == LID_CLOSED)
 					draw_to_cover(x, y, &u, &v);
-				finger = (finger || begun) && !ended;
-				if (juke_touch(u, v, finger, &tune)) {
+				if (juke_touch(u, v, begun, finger, &tune)) {
 					begun = ended = 0;
 					redraw = 1;
 					continue;
@@ -1160,11 +1156,6 @@ int main(int argc, char **argv)
 			redraw = 1;
 		}
 		t = now_us();
-		if (side_at && t - side_at > 500000) {
-			side_at = 0;
-			menu_toggle();
-			redraw = 1;
-		}
 		juke_hold_step(t);
 		redraw |= juke_held() == JUKE_ASKS || juke_busy();
 		if (t - checked > 500000) {

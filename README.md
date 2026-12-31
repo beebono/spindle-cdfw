@@ -100,9 +100,9 @@ their own data instead, which this does not play.
 | Go to a place | drag the bar | drag the bar |
 | Look for another disc | | swipe the disc away |
 
-For the pocket, press the side button while the disc is shown: the screen goes dark, the
+For the pocket, press the power button with the lid closed: the screen goes dark, the
 music plays on and every other button is ignored. Press it again and slide the handle all
-the way along to unlock, or open the lid. Hold it for the menu.
+the way along to unlock, or open the lid. The volume keys work while it asks for that.
 
 A game that is opened fades the music out; CROSSFADE in the menu makes it stop at once.
 
@@ -125,7 +125,7 @@ module is never powered.
   for the discs of one; a hard flick goes past several games, and L1 and R1 go
   to the previous and next letter), a disc that follows the lid as it opens, and the game.
   Closing the lid pauses and saves. The side button shows a
-  menu, with the lid open or closed (hold it while the player is shown): volume, brightness, GAME or JUKE, how strongly the game and the
+  menu, with the lid open or closed: volume, brightness, GAME or JUKE, how strongly the game and the
   disc's motor shake it, and, in a game, a restart (hold right or Cross).
   Circle closes it, as the side button does. With the lid closed,
   drag the bars, or use L1 and R1 for the row and L2 and R2 to change it. Every setting
