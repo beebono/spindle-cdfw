@@ -388,13 +388,16 @@ static void *watch_imu(void *arg)
 		if (bad >= 20)
 			fprintf(stderr, "spindle: the gyro is back\n");
 		bad = 0;
-		if (lid.state == LID_OPEN)	/* nothing to follow until it shuts */
-			usleep(10000);
 		if (tries < 4) {
 			pthread_mutex_lock(&lid_lock);
 			lid_gyro(&lid, t, z / GYRO_LSB);
 			pthread_mutex_unlock(&lid_lock);
 		}
+		/* Asking without a pause takes 50 mA. Nothing is to be followed
+		 * until it shuts, or from there until it moves. */
+		if (lid.state == LID_OPEN ||
+		    (lid.state == LID_CLOSED && fabsf(z / GYRO_LSB) < conf.lid.moving))
+			usleep(10000);
 	}
 	return NULL;
 }
