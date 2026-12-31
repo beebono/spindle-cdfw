@@ -242,6 +242,26 @@ void draw_rows(const struct frame *f, uint32_t *px, int stride, int y0, int y1)
 	}
 }
 
+void draw_card(uint32_t *px, int stride, int q, const uint32_t *card, int w, int h, int u0, int v0)
+{
+	for (int y = 0; y < h; y++) {
+		const uint32_t *from = card + y * w;
+		const int v = v0 + y, fv = SIZE - 1 - v, fu = SIZE - 1 - u0;
+
+		if (!q)
+			memcpy(px + (size_t)v * stride + u0, from, w * 4);
+		else if (q == 1)
+			for (int x = 0; x < w; x++)
+				px[(size_t)(u0 + x) * stride + fv] = from[x];
+		else if (q == 2)
+			for (int x = 0; x < w; x++)
+				px[(size_t)fv * stride + fu - x] = from[x];
+		else
+			for (int x = 0; x < w; x++)
+				px[(size_t)(fu - x) * stride + v] = from[x];
+	}
+}
+
 /* 3x5, a row in three bits, from the top */
 static const uint16_t font[] = {
 	['0'] = 075557, ['1'] = 026227, ['2'] = 071747, ['3'] = 071717, ['4'] = 055711,

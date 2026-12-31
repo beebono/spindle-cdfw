@@ -16,8 +16,9 @@ void menu_shut(void);
 void menu_key(int code, int down, int64_t t);
 /* A finger, from the middle of the screen as the menu is held. */
 void menu_touch(float u, float v, int down, int64_t t);
-/* Once a frame. GAME: there is one to restart. 1 when it is to be. */
-int menu_step(int game, int64_t t);
+/* Once a frame. GAME: there is one to restart; CLOSED: the lid is; JUKE: music is what
+ * is listed. 1 when the game is to be restarted. */
+int menu_step(int game, int closed, int juke, int64_t t);
 int menu_busy(void);		/* something is held: keep calling menu_step */
 float menu_buzz(int64_t t);	/* the motor's strength, to feel a setting by */
 /* QUARTER turns clockwise, as the covers are. */

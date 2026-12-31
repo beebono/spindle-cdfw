@@ -83,6 +83,23 @@ games' file names.
 `tools/getart.py FOLDER` does the same for developers who have ScreenScraper
 developer credentials of their own. None come with it; keep yours out of forks.
 
+### Music
+
+MODE in the menu, with the lid closed, turns GAME to JUKE: only the discs with two or
+more audio tracks are listed, and opening the lid plays one. It goes on with the lid
+closed. Tracks under 20 s and silent ones are left out. Most games keep their music in
+their own data instead, which this does not play.
+
+| | Lid open | Lid closed |
+|---|---|---|
+| Previous, next | left, right, L1, R1 | L1, R1 |
+| 10 s back, on | L2, R2 | L2, R2 |
+| Play, pause | Cross, Start, L1+R1 | L1+R1 |
+| Go to a place | drag the bar | drag the bar |
+| Look for another disc | | swipe the disc away |
+
+A game that is opened fades the music out; CROSSFADE in the menu makes it stop at once.
+
 ## Not there yet
 
 - The CM4 does not stream the motion sensor to Linux, so the kernel's driver for it
@@ -103,7 +120,7 @@ module is never powered.
   for the discs of one; a hard flick goes past several games, and L1 and R1 go
   to the previous and next letter), a disc that follows the lid as it opens, and the game.
   Closing the lid pauses and saves. The side button shows a
-  menu, with the lid open or closed: volume, brightness, how strongly the game and the
+  menu, with the lid open or closed: volume, brightness, GAME or JUKE, how strongly the game and the
   disc's motor shake it, and, in a game, a restart (hold right or Cross).
   Circle closes it, as the side button does. With the lid closed,
   drag the bars, or use L1 and R1 for the row and L2 and R2 to change it. Every setting

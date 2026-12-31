@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <alsa/asoundlib.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <unistd.h>
 
 #include "audio.h"
+#include "music.h"
 
 #define RATE	48000
 #define LEVEL	2160		/* frames kept waiting: 45 ms */
 
+static pthread_mutex_t lock;		/* for all of this */
 static snd_pcm_t *pcm;
-static int channels, playing, gaps;
+static int channels, playing, gaps, music_gaps;
+static int in_game;			/* it does the writing */
 static snd_pcm_uframes_t size = 8192;	/* of the buffer; as asked, then as given */
 static int retry;			/* writes until the next try to open */
 static double step = 44100. / RATE;	/* input frames an output frame */
@@ -20,6 +24,15 @@ static float at;			/* between hist[1] and hist[2] */
 static float hist[4][2];
 static float now_level;
 static _Atomic float want_level;
+
+/* the music */
+static struct {
+	float hist[4][2], at;
+	int16_t in[256][2];
+	int n, next;
+	float fade, to, slew;		/* 0..1 */
+	float level, want_level;
+} music = { .slew = .001f };
 
 /* A USB DAC if there is one, else the speaker, which takes one channel. */
 static int open_pcm(void)
@@ -70,7 +83,7 @@ static void push(const int16_t *s, int n)
 		if (r == -EAGAIN)
 			return;			/* full: drop the rest */
 		if (r == -EPIPE || r == -ESTRPIPE) {
-			gaps += playing;
+			*(in_game ? &gaps : &music_gaps) += playing;
 			playing = 0;
 			if (snd_pcm_prepare(pcm))
 				r = -ENODEV;
@@ -89,6 +102,50 @@ static void push(const int16_t *s, int n)
 	}
 }
 
+/* Hermite, through b and d */
+static inline float between(float at, float a, float b, float d, float e)
+{
+	return b + .5f * at * (d - a + at * (2 * a - 5 * b + 4 * d - e + at * (3 * (b - d) + e - a)));
+}
+
+/* Adds the music's next frame to V. */
+static void add_music(float *v)
+{
+	if (music.fade == 0 && music.to == 0)
+		return;
+	for (music.at += 44100.f / RATE; music.at >= 1; music.at -= 1) {
+		if (music.next == music.n) {
+			music.n = music_read(music.in[0], 256);
+			music.next = 0;
+			if (music.n < 0)	/* over, in silence by now */
+				music.n = music.fade = music.to = 0;
+		}
+		memmove(music.hist, music.hist + 1, sizeof(music.hist) - sizeof(music.hist[0]));
+		for (int c = 0; c < 2; c++)
+			music.hist[3][c] = music.n ? music.in[music.next][c] : 0;
+		music.next += music.n > 0;
+	}
+	music.fade += fmaxf(-music.slew, fminf(music.slew, music.to - music.fade));
+	music.level += fmaxf(-.002f, fminf(.002f, music.want_level - music.level));
+	for (int c = 0; c < 2; c++)
+		v[c] += music.fade * music.level *
+			between(music.at, music.hist[0][c], music.hist[1][c], music.hist[2][c], music.hist[3][c]);
+}
+
+/* One frame to OUT; how many samples. */
+static int put(int16_t *out, const float *v)
+{
+	float l = fmaxf(-32767, fminf(32767, v[0])), r = fmaxf(-32767, fminf(32767, v[1]));
+
+	if (channels == 1) {
+		out[0] = lrintf((l + r) / 2);
+		return 1;
+	}
+	out[0] = lrintf(l);
+	out[1] = lrintf(r);
+	return 2;
+}
+
 /* Get going, with the level's worth of silence ahead. */
 static void begin(void)
 {
@@ -104,6 +161,11 @@ static void begin(void)
 
 void audio_open(void)
 {
+	pthread_mutexattr_t a;
+
+	pthread_mutexattr_init(&a);
+	pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT);
+	pthread_mutex_init(&lock, &a);
 	if (!pcm)
 		open_pcm();
 }
@@ -113,7 +175,7 @@ void audio_rate(double in_hz)
 	step = in_hz / RATE;
 }
 
-void audio_write(const int16_t *lr, int frames)
+static void write_game(const int16_t *lr, int frames)
 {
 	int16_t out[4096];
 	float up = atomic_load_explicit(&want_level, memory_order_relaxed);
@@ -125,6 +187,11 @@ void audio_write(const int16_t *lr, int frames)
 		if (retry <= 0)
 			retry = 60;
 		return;
+	}
+	if (!in_game) {
+		in_game = 1;
+		gaps = 0;
+		fill = LEVEL;
 	}
 	if (!playing)
 		begin();
@@ -144,20 +211,12 @@ void audio_write(const int16_t *lr, int frames)
 			float v[2];
 
 			for (int c = 0; c < 2; c++) {
-				float a = hist[0][c], b = hist[1][c], d = hist[2][c], e = hist[3][c];
-
-				/* Hermite, through b and d */
-				v[c] = b + .5f * at * (d - a + at * (2 * a - 5 * b + 4 * d - e +
-					at * (3 * (b - d) + e - a)));
+				v[c] = between(at, hist[0][c], hist[1][c], hist[2][c], hist[3][c]);
 				v[c] = fmaxf(-32767, fminf(32767, v[c] * now_level));
 			}
+			add_music(v);
 			now_level += fmaxf(-.002f, fminf(.002f, up - now_level));
-			if (channels == 1) {
-				out[n++] = lrintf((v[0] + v[1]) / 2);
-			} else {
-				out[n++] = lrintf(v[0]);
-				out[n++] = lrintf(v[1]);
-			}
+			n += put(out + n, v);
 			if (n >= 4094) {
 				push(out, n / channels);
 				n = 0;
@@ -170,34 +229,121 @@ void audio_write(const int16_t *lr, int frames)
 	push(out, n / channels);
 }
 
+void audio_write(const int16_t *lr, int frames)
+{
+	pthread_mutex_lock(&lock);
+	write_game(lr, frames);
+	pthread_mutex_unlock(&lock);
+}
+
 int audio_hungry(void)
 {
 	snd_pcm_sframes_t room;
+	int r = 1;
 
+	pthread_mutex_lock(&lock);
+	if (pcm && playing) {
+		room = snd_pcm_avail(pcm);
+		r = room < 0 || (long)size - room < LEVEL;
+	}
+	pthread_mutex_unlock(&lock);
+	return r;
+}
+
+static int musical(void)
+{
+	return music.fade > 0 || music.to > 0;
+}
+
+/* The end of what is there. */
+static void finish(void)
+{
+	if (pcm)
+		snd_pcm_drain(pcm);	/* does not wait, as it was opened */
+	playing = 0;
+}
+
+int audio_feed(void)
+{
+	int16_t out[LEVEL * 2];
+	snd_pcm_sframes_t room;
+	int on, n = 0;
+
+	pthread_mutex_lock(&lock);
+	on = musical();
+	if (in_game || (!on && !playing)) {
+		pthread_mutex_unlock(&lock);
+		return on;
+	}
+	if (!on) {
+		finish();
+	} else if (pcm || (retry-- <= 0 && !open_pcm())) {
+		if (!playing)
+			begin();
+		room = pcm ? snd_pcm_avail(pcm) : 0;
+		if (room < 0)		/* it ran dry: push() sees to that */
+			room = size;
+		for (long k = LEVEL - ((long)size - room); pcm && k > 0; k--) {
+			float v[2] = { 0, 0 };
+
+			add_music(v);
+			n += put(out + n, v);
+		}
+		if (n)
+			push(out, n / channels);
+	} else if (retry <= 0) {
+		retry = 200;
+	}
+	pthread_mutex_unlock(&lock);
+	return 1;
+}
+
+void audio_music(int on, int fade_ms)
+{
+	pthread_mutex_lock(&lock);
+	if (music.to != on) {
+		music.to = on;
+		music.slew = 1.f / (48 * (fade_ms > 5 ? fade_ms : 5));
+	}
+	pthread_mutex_unlock(&lock);
+}
+
+void audio_music_level(float level)
+{
+	pthread_mutex_lock(&lock);
+	music.want_level = level;
+	pthread_mutex_unlock(&lock);
+}
+
+static void end_game(void)
+{
+	int16_t tail[480 * 2];
+	int n = 0;
+
+	if (!in_game)
+		return;
+	in_game = 0;
 	if (!pcm || !playing)
-		return 1;
-	room = snd_pcm_avail(pcm);
-	return room < 0 || (long)size - room < LEVEL;
+		return;
+	/* from the last value down to nothing, so that it does not click */
+	for (int i = 0; i < 480; i++) {
+		float k = now_level * (1 - i / 480.f), v[2] = { hist[2][0] * k, hist[2][1] * k };
+
+		add_music(v);
+		n += put(tail + n, v);
+	}
+	push(tail, 480);
+	if (!musical())
+		finish();
+	memset(hist, 0, sizeof(hist));
+	now_level = 0;
 }
 
 void audio_pause(void)
 {
-	int16_t tail[480 * 2];
-
-	if (!pcm || !playing)
-		return;
-	/* from the last value down to nothing, so that it does not click */
-	for (int i = 0; i < 480 * channels; i++) {
-		float v = channels == 1 ? (hist[3][0] + hist[3][1]) / 2 : hist[3][i & 1];
-
-		tail[i] = v * now_level * (1 - (float)(i / channels) / 480);
-	}
-	push(tail, 480);
-	if (pcm)
-		snd_pcm_drain(pcm);	/* does not wait, as it was opened */
-	memset(hist, 0, sizeof(hist));
-	now_level = 0;
-	playing = 0;
+	pthread_mutex_lock(&lock);
+	end_game();
+	pthread_mutex_unlock(&lock);
 }
 
 void audio_level(float level)
@@ -207,8 +353,22 @@ void audio_level(float level)
 
 int audio_gaps(void)
 {
-	int n = gaps;
+	int n;
 
+	pthread_mutex_lock(&lock);
+	n = gaps;
 	gaps = 0;
+	pthread_mutex_unlock(&lock);
+	return n;
+}
+
+int audio_music_gaps(void)
+{
+	int n;
+
+	pthread_mutex_lock(&lock);
+	n = music_gaps;
+	music_gaps = 0;
+	pthread_mutex_unlock(&lock);
 	return n;
 }

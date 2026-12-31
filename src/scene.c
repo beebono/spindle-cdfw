@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "juke.h"
 #include "scene.h"
 
 struct conf conf;
@@ -64,6 +65,10 @@ const struct param params[] = {
 	  "speed kept when swiping on before the covers stop; 0: none" },
 	{ "wait_ms", &conf.wait_ms, 4, 1, 0, 14,
 	  "wait this long into a frame before reading the lid" },
+	{ "mode", &conf.mode, 0, 1, 0, 1, "0: the games; 1: juke, the discs with music" },
+	{ "crossfade", &conf.crossfade, 1, 1, 0, 1, "from music to a game; 0: one stops, the other starts" },
+	{ "cross_ms", &conf.cross_ms, 700, 100, 50, 5000, "how long that takes the music" },
+	{ "play_spin", &conf.play_spin, .55, .05, 0, 8, "turns a second while music plays" },
 	{ "developer", &conf.developer, 0, 1, 0, 1, "1: the menu lists all of these" },
 };
 const int n_params = sizeof(params) / sizeof(params[0]);
@@ -141,6 +146,24 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 	memset(f, 0, sizeof(*f));
 	f->scale = 1;
 
+	/* the player's disc gets going and stops by itself */
+	s->idle += ((s->playing ? conf.play_spin * 360 : 0) - s->idle) * (1 - expf(-dt / .45f));
+	if (l->state == LID_CLOSED && s->music == 2) {
+		s->player = fminf(1, s->player + dt / .4f);
+		s->turn = fmodf(s->turn + way * s->idle * dt, 360);
+		f->turn = s->turn;
+		f->turned = way * s->idle * dt;
+		f->player = smooth(s->player);
+		f->scale = 1 - (1 - JUKE_SCALE) * f->player;
+		f->still = s->bare && s->player >= 1 && s->idle < 1;
+		s->bare = s->settled = 1;
+		s->prev = LID_CLOSED;
+		s->speed = s->idle;
+		s->lid_prev = s->open_from = s->game = 0;
+		s->engaged = 0;
+		s->t_game = 0;
+		return;
+	}
 	if (l->state == LID_CLOSED) {
 		/* the cover comes back over whatever was there */
 		float a = since_ms(t_now, l->t_state) / conf.close_ms;
@@ -155,6 +178,8 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 			return;	/* "prev" stays, so that this runs to its end */
 		}
 		s->prev = LID_CLOSED;
+		s->bare = 0;
+		s->player = 0;
 		s->turn = s->speed = s->lid_prev = 0;
 		s->engaged = 0;
 		s->open_from = 0;
@@ -209,6 +234,13 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 		} else {
 			v = s->speed * expf(-dt * 1000 / conf.coast_ms);
 		}
+		if (s->music && l->state == LID_OPEN) {
+			/* it has been read: down to where it can be looked at */
+			float k = smooth((since_ms(t, s->t_open) - conf.latch_ms - conf.spinup_ms) / 1200);
+
+			v += (s->idle - v) * (s->bare ? 1 : k);
+			s->player = s->bare ? 1 : k;
+		}
 		if (l->state == LID_OPEN || d < v * dt)
 			d = v * dt;
 	}
@@ -229,6 +261,8 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 		trail = s->t_game ? fmaxf(0, 1 - since_ms(t, s->t_game) / conf.trail_ms) : 1;
 		f->rumble = conf.rumble * trail * (1 - .65f * f->game) *
 			    smooth((since_ms(t, s->t_open) - conf.latch_ms) / conf.spinup_ms);
+		if (s->music)	/* the motor is not felt once it runs evenly */
+			f->rumble *= 1 - s->player;
 		if (p >= 1)
 			s->open_from = 1;
 		f->still = s->settled;
@@ -241,7 +275,9 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 	/* the lamp stays where it is in the room, the screen turns under it */
 	f->light = -p * conf.lid.travel;
 	f->scale = 1 - conf.grow * (1 - smooth(p));
-	if (l->state == LID_OPEN) {
+	if (s->bare) {
+		f->scale = 1;
+	} else if (l->state == LID_OPEN) {
 		/* down onto the spindle with the catch, and slower back up */
 		float ms = since_ms(t, s->t_open) - conf.latch_ms;
 
@@ -250,5 +286,11 @@ void scene_frame(struct scene *s, const struct lid *l, int64_t t_now, int64_t t,
 	}
 	/* the cover shrinks to the middle; 509 px is the corner, plus the edge */
 	f->cover = (510 + conf.soft) * (1 - p / conf.reveal_end);
+	if (s->bare)
+		f->cover = 0;
 	f->cover_a = f->cover > 0;
+	if (s->music) {
+		f->player = s->player;
+		f->scale *= 1 - (1 - JUKE_SCALE) * s->player;
+	}
 }

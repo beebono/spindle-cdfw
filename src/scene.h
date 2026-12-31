@@ -19,6 +19,7 @@ struct conf {
 	float blur, shine;
 	float cover_turn, close_ms, hold_ms, fade_ms;
 	float wait_ms;
+	float mode, crossfade, cross_ms, play_spin;
 	float volume, brightness, developer, game_rumble, swipe, flick, loose, build_up;
 };
 struct param {
@@ -44,6 +45,7 @@ struct frame {
 	float cover_a;		/* its opacity, 0..1 */
 	float game;		/* the game's opacity, 0..1 */
 	float rumble;		/* the vibration motor, 0..1 */
+	float player;		/* how far it is in the player's place, 0..1 */
 	const struct slot *art;	/* whose cover and disc */
 	int still;		/* same as the last one: no need to draw */
 };
@@ -55,6 +57,11 @@ struct scene {
 	enum lid_state prev;
 	int64_t t_prev, t_open, t_game;	/* t_game: its fade in began, or 0 */
 	int ready;		/* set by the caller: there is a game to show */
+	int music;		/* the caller's too: 0 no, 1 this disc has music and no game,
+				 * 2 the same, and it is on show with the lid closed */
+	int playing;		/* and it plays */
+	int bare;		/* it was on show as the lid opened: no cover to lift */
+	float idle, player;	/* deg/s while it plays */
 	float game;
 	float latched;		/* deg/s when the spindle caught it */
 	int engaged, settled;
@@ -77,6 +84,9 @@ void draw_slide(const struct slide *s, uint32_t *px, int stride, int y0, int y1)
 /* A touch, from the screen's directions to the covers' */
 void draw_to_cover(float x, float y, float *u, float *v);
 void draw_rows(const struct frame *f, uint32_t *px, int stride, int y0, int y1);
+/* W by H pixels, U0 and V0 from the top left as held; QUARTER turns clockwise */
+void draw_card(uint32_t *px, int stride, int quarter, const uint32_t *card, int w, int h,
+	       int u0, int v0);
 void draw_text(uint32_t *px, int stride, int x, int y, int scale, uint32_t rgb,
 	       const char *s);
 #endif
